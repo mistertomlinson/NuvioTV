@@ -1296,4 +1296,31 @@ class XlSceneStateTest {
         assertEquals(253f, returning.outgoingHeadroomPx, 0f)
     }
 
+    @Test fun `physically rested downward exit reverses before debounced settlement and metadata paint`() {
+        for (alpha in listOf(0f, 0.186f)) {
+            val xl = selection("XL", 0, true)
+            val portrait = selection("Portrait", 1)
+            val scene = XlSceneState(xl)
+            scene.noteVerticalPress(1, 1000L, false)
+            scene.focus(portrait, layout(), focusConfirmed = false)
+            scene.noteVerticalRelease()
+            scene.headroomValues[portrait.rowKey] = 253.dp
+            scene.recordMetadata(XlMetadataSnapshot(portrait.rowKey, portrait.preview), alpha = alpha)
+            assertFalse(checkNotNull(scene.transition).rowsSettled)
+            assertFalse(scene.isReversingVisibleDownwardExit(xl.rowKey))
+            scene.compactRowRested = true
+            assertTrue(scene.isReversingVisibleDownwardExit(xl.rowKey))
+            scene.noteVerticalPress(-1, 1732L, false, forceCompact = true,
+                retraceEntry = scene.isReversingVisibleDownwardExit(xl.rowKey))
+            scene.focus(xl, layout(), focusConfirmed = false)
+            scene.noteVerticalRelease()
+            assertFalse(scene.continuousVerticalNavigation)
+            assertEquals(253, scene.gapPx(portrait.rowKey))
+            val returning = checkNotNull(scene.transition)
+            assertEquals(alpha, returning.initialMetadataAlpha, 0f)
+            if (alpha == 0f) assertNull(returning.outgoingMetadata)
+            else assertEquals(portrait.rowKey, returning.outgoingMetadata?.rowKey)
+        }
+    }
+
 }
