@@ -110,7 +110,8 @@ internal fun rememberHomePosterMask(scene: XlSceneState, list: LazyListState, en
                     // occupies its first 32dp, before the 40dp poster anchor.
                     !enabled -> 0f to 0f
                     scene.navigationPresentationFrozen -> scene.continuousPresentationMask(ordinaryTop.toPx(),
-                        if (scene.selection?.isXl == true && scene.retainedBurstIdentity != null) list.layoutInfo else null)
+                        if (scene.retainedBurstIdentity != null &&
+                            (scene.selection?.isXl == true || scene.returningBurstToOrigin)) list.layoutInfo else null)
                     scene.ordinaryVerticalHold != null && scene.selection?.isXl == false ->
                         scene.ordinaryVerticalHoldOffset to (scene.ordinaryVerticalHoldOffset + ordinaryTop.toPx())
                     scene.transition == null && scene.fastReturn == null ->
