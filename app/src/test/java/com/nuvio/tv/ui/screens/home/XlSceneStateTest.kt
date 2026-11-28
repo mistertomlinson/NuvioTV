@@ -1269,4 +1269,31 @@ class XlSceneStateTest {
         assertNull(scene.retainedBurstPresentation)
     }
 
+    @Test fun `late Up during direct downward exit fade retains measured clearance and outgoing hero`() {
+        val xl = selection("XL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val scene = XlSceneState(xl)
+        scene.noteVerticalPress(1, 1000L, false)
+        scene.focus(portrait, layout(), focusConfirmed = false)
+        scene.noteVerticalRelease()
+        val exit = checkNotNull(scene.transition)
+        scene.rowsSettled(exit.id)
+        scene.headroomValues[portrait.rowKey] = 253.dp
+        scene.exitMetadataAlpha = 0.88f
+        scene.recordMetadata(XlMetadataSnapshot(portrait.rowKey, portrait.preview), alpha = 0.88f)
+        assertTrue(scene.isReversingVisibleDownwardExit(xl.rowKey))
+        assertFalse(scene.isReversingVisibleDownwardExit("OtherXL"))
+        scene.noteVerticalPress(-1, 1862L, false, forceCompact = true,
+            retraceEntry = scene.isReversingVisibleDownwardExit(xl.rowKey))
+        scene.focus(xl, layout(), focusConfirmed = false)
+        scene.noteVerticalRelease()
+        assertFalse("A visible direct return must not collapse the hero gap", scene.continuousVerticalNavigation)
+        assertEquals(253, scene.gapPx(portrait.rowKey))
+        val returning = checkNotNull(scene.transition)
+        assertEquals(portrait.rowKey, returning.outgoingMetadata?.rowKey)
+        assertEquals(0.88f, returning.initialMetadataAlpha, 0f)
+        assertEquals(0f, returning.initialMetadataTranslation, 0f)
+        assertEquals(253f, returning.outgoingHeadroomPx, 0f)
+    }
+
 }
