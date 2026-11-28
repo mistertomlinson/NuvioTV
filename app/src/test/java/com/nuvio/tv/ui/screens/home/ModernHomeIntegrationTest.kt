@@ -765,4 +765,56 @@ class ModernHomeIntegrationTest {
         }
     }
 
+    @Test fun portraitLandscapeXlInterruptedDownUpRetracesTheOrdinaryHero() {
+        val rows = scenarioRows(5)
+        val keys = rows.map(::catalogRowKey)
+        mountScenario(HomeUiState(catalogRows = rows, isLoading = false, catalogsReady = true,
+            skeletonReady = true, layoutPreferencesReady = true, enrichmentReadyRowKeys = keys.toSet(),
+            xlCatalogKeys = setOf(keys[2]), landscapeCatalogKeys = setOf(keys[1]),
+            fullWidthIconRowEnabled = true, aggregateStreamingPlatformsEnabled = true,
+            showAllCatalogsOnHome = true, doubleUpPlatformShortcutEnabled = false,
+            posterLabelsEnabled = false))
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        advance(1800)
+        assertEquals(keys[1], scene.selection?.rowKey)
+        val start = SystemClock.uptimeMillis()
+        val epoch = scene.continuousInputEpoch
+        press(KeyEvent.KEYCODE_DPAD_DOWN, gapMs = 0, eventTime = start)
+        advance(112)
+        assertEquals(keys[2], scene.selection?.rowKey)
+        assertTrue("Exercise the unfinished XL entry", scene.isInterruptedXlEntryReturn(keys[1]))
+        val measuredGap = scene.gapPx(keys[2])
+        press(KeyEvent.KEYCODE_DPAD_UP, gapMs = 0, eventTime = start + 140)
+        assertEquals(keys[1], scene.selection?.rowKey)
+        assertFalse(scene.continuousVerticalNavigation)
+        assertEquals(epoch, scene.continuousInputEpoch)
+        val returning = checkNotNull(scene.transition)
+        assertTrue(returning.upwardExit)
+        assertTrue("The original ordinary hero must be reused", returning.keepMetadataVisible)
+        assertEquals(keys[1], returning.returningMetadata?.rowKey)
+        val top = scene.ordinaryTop.value * scene.density
+        var observedMovingMask = false
+        repeat(100) {
+            advance(16)
+            assertFalse(scene.continuousVerticalNavigation)
+            if (scene.transition?.id == returning.id) {
+                assertEquals("No ordinary mask sweep or delayed alpha gate",
+                    1f, scene.verticalMetadataAlpha, 0f)
+                assertEquals("Landscape prefix stays measured during reversal",
+                    measuredGap, scene.gapPx(keys[2]))
+                val offset = scene.incomingTranslation(list.layoutInfo, top, scene.density)
+                if (offset != null && offset < -1f && offset + top > 0f) {
+                    observedMovingMask = true
+                    assertEquals(offset to (offset + top), xlSceneMetadataMask(scene,
+                        list.layoutInfo, true, top, scene.density))
+                }
+            }
+        }
+        assertTrue("Exercise the travelling ordinary mask, not a newly growing stationary mask",
+            observedMovingMask)
+        assertEquals(keys[1], scene.selection?.rowKey)
+        assertFalse(list.isScrollInProgress)
+        assertEquals(0f to top, xlSceneMetadataMask(scene, list.layoutInfo, true, top, scene.density))
+    }
+
 }
