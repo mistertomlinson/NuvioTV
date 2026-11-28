@@ -567,8 +567,41 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         continuedHeroStart = 0f
         continuedHeroSeconds = 0f
     }
+    // A clearance-only landing has no real poster mask. If Up interrupts
+    // its partial reveal, cancel that tentative hero in place instead of
+    // inventing a travelling ordinary mask over the incoming portrait.
+    private var cancelledClearanceHero by mutableStateOf<XlRetainedPresentation?>(null)
+    private var cancelledClearanceAlpha by mutableFloatStateOf(0f)
+    private fun clearCancelledClearanceHero() {
+        cancelledClearanceHero = null
+        cancelledClearanceAlpha = 0f
+    }
+    fun cancelPartialClearanceRevealOnUp(): Boolean {
+        if (cancelledClearanceHero != null) return true
+        val selected = selection ?: return false
+        val alpha = rapidLandingMetadataAlpha
+        if (!continuousVerticalNavigation || !continuousGapsCollapsed || selected.isXl ||
+            !rapidLandingMetadata || alpha <= 0f || alpha >= 1f ||
+            (rapidLandingPlan?.virtualClearancePx ?: 0f) <= 0f ||
+            retainedBurstIdentity != null) return false
+        val frame = XlRetainedPresentation(XlMetadataSnapshot(selected.rowKey, selected.preview),
+            metadataEpoch, 0f, alpha, 0f, 0f to 0f, selected.rowIndex)
+        cancelledClearanceAlpha = alpha
+        cancelledClearanceHero = frame
+        // This tentative hero is not a valid origin to resurrect later.
+        burstOriginFrame = null
+        XlNavigationTrace.event("CANCEL_CLEARANCE_HERO") { "row=${selected.rowKey} alpha=$alpha" }
+        return true
+    }
+
+    private fun advanceCancelledClearanceHero(dt: Float) {
+        val frame = cancelledClearanceHero ?: return
+        cancelledClearanceAlpha = (cancelledClearanceAlpha - frame.alpha * dt / 0.10f).coerceAtLeast(0f)
+        if (cancelledClearanceAlpha <= 0f) clearCancelledClearanceHero()
+    }
+
     val retainedBurstIdentity: XlRetainedPresentation?
-        get() = if (returningBurstToOrigin) burstOriginFrame else rapidPresentation.identity
+        get() = cancelledClearanceHero ?: if (returningBurstToOrigin) burstOriginFrame else rapidPresentation.identity
 
     fun captureBurstOutgoingMask(mask: Pair<Float, Float>?, layout: LazyListLayoutInfo? = null) {
         if (mask == null) {
@@ -576,8 +609,10 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             burstOriginFrame = null
             returningBurstToOrigin = false
             clearReturnedHeroContinuation()
+            clearCancelledClearanceHero()
             return
         }
+        if (cancelledClearanceHero != null) return
         if (mask.first >= mask.second || mask.second <= 0f ||
             mask.first >= screenHeight.value * density) return
         if (returningBurstToOrigin) {
@@ -613,6 +648,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     fun retainedBurstOutgoingMask(): Pair<Float, Float>? = retainedBurstPresentation?.mask
 
     fun retainedPresentationForLayout(layout: LazyListLayoutInfo?): XlRetainedPresentation? {
+        cancelledClearanceHero?.let { return it.copy(alpha = cancelledClearanceAlpha) }
         if (returningBurstToOrigin) {
             val origin = burstOriginFrame ?: return null
             val target = selection ?: return null
@@ -639,6 +675,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     }
 
     fun continuousPresentationMask(ordinaryTopPx: Float, layout: LazyListLayoutInfo? = null): Pair<Float, Float>? {
+        if (cancelledClearanceHero != null) return null
         if (retainedBurstIdentity != null) return retainedPresentationForLayout(layout)?.mask
         val plan = rapidLandingPlan ?: return null
         if (selection?.isXl != false || plan.virtualClearancePx > 0f ||
@@ -840,6 +877,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     // A held session keeps the already verified landing behavior. If it
     // interrupts a rapid tap, release that tap's paint offset continuously.
     fun advanceHeldLandingPaint(dt: Float) {
+        advanceCancelledClearanceHero(dt)
         if (rapidLandingPlan != null || rapidLandingRowKey != null) {
             resetRapidLandingIntent()
             retargetLandingPaint(emptyMap())
@@ -866,6 +904,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             (continuousHeldScroll && verticalKeyHeld)) return false
         val selected = selection
         if (selected == null || selected.rowKey != target.rowKey || selected.itemKey != target.itemKey) return false
+        advanceCancelledClearanceHero(dt)
         if (rapidLandingEpoch != continuousInputEpoch || rapidLandingRowKey != target.rowKey ||
             rapidLandingItemKey != target.itemKey) {
             rapidLandingEpoch = continuousInputEpoch
