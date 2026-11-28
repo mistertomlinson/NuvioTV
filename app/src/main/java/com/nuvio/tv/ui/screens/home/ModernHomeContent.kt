@@ -6274,7 +6274,8 @@ private fun EnhancedModernHomeRowsListBoundary(
                     val sourceRow = currentCarouselRows.getOrNull(sourceIndex)
                     val nextRow = currentCarouselRows.getOrNull(sourceIndex + if (isUp) -1 else 1)
                     val retraceEntry = isUp && native.repeatCount == 0 &&
-                        currentXlScene.isInterruptedXlEntryReturn(nextRow?.key)
+                        (currentXlScene.isInterruptedXlEntryReturn(nextRow?.key) ||
+                            currentXlScene.isReversingVisibleDownwardExit(nextRow?.key))
                     // The ordinary hero is still finishing its entrance.
                     // Entering the XL above it must preserve the measured
                     // XL-to-portrait clearance until that hero has left.
