@@ -419,6 +419,10 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         private set
     var ordinaryVerticalHoldReadyEpoch by mutableIntStateOf(-1)
         private set
+    // The entrance animation belongs to the held presentation, not a
+    // particular key press. A subsequent key only restarts the debounce.
+    var ordinaryHoldAnimationEpoch by mutableIntStateOf(0)
+        private set
 
     // Once ordinary metadata is entering, transfer its painted presentation
     // to ordinary navigation instead of suppressing it as an XL burst.
@@ -435,6 +439,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             // Before a downward reveal starts, a rapid pass still uses compact
             // navigation. Once any part is visible, never restart its opacity.
             if (move.downwardExit && visibleAlpha <= 0f) return false
+            ordinaryHoldAnimationEpoch++
             ordinaryVerticalHold = actual?.preview ?: selected.preview
             ordinaryVerticalHoldOffset = if (actual != null) paintedTranslation
                 else if (move.downwardExit) 0f
@@ -470,9 +475,11 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     }
 
     fun holdOrdinaryVerticalHero() {
-        if (ordinaryVerticalHold == null)
+        if (ordinaryVerticalHold == null) {
+            ordinaryHoldAnimationEpoch++
             ordinaryVerticalHold = paintedMetadata?.takeIf { paintedAlpha > 0f }?.preview
                 ?: stationaryMetadata?.preview ?: selection?.preview
+        }
     }
 
     // Physical row settlement and backdrop settlement are independent.
@@ -494,6 +501,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
 
     fun releaseOrdinaryVerticalHero(epoch: Int = verticalMetadataEpoch) {
         if (epoch == verticalMetadataEpoch) {
+            if (ordinaryVerticalHold != null) ordinaryHoldAnimationEpoch++
             ordinaryVerticalHold = null
             ordinaryVerticalHoldOffset = 0f
             ordinaryVerticalHoldAlpha = 1f
@@ -538,12 +546,19 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     private val rapidPresentation = XlNavigationPresentation()
     val retainedBurstPresentation: XlRetainedPresentation?
         get() = rapidPresentation.outgoing
+    // An offscreen outgoing frame may be retired for ordinary burst
+    // painting, but a direct return to its original row is not a new hero.
+    private var burstOriginFrame by mutableStateOf<XlRetainedPresentation?>(null)
+    var returningBurstToOrigin by mutableStateOf(false)
+        private set
     val retainedBurstIdentity: XlRetainedPresentation?
-        get() = rapidPresentation.identity
+        get() = if (returningBurstToOrigin) burstOriginFrame else rapidPresentation.identity
 
     fun captureBurstOutgoingMask(mask: Pair<Float, Float>?) {
         if (mask == null) {
             rapidPresentation.clear()
+            burstOriginFrame = null
+            returningBurstToOrigin = false
             return
         }
         if (mask.first >= mask.second || mask.second <= 0f ||
@@ -554,12 +569,16 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         }
         val metadata = held ?: landing?.let { XlMetadataSnapshot(it.rowKey, it.preview) }
             ?: paintedMetadata?.takeIf { paintedAlpha > 0f }
-        rapidPresentation.capture(XlRetainedPresentation(metadata,
+        val frame = XlRetainedPresentation(metadata,
             if (held != null || landing != null) metadataEpoch else paintedEpoch,
             if (held != null) ordinaryVerticalHoldOffset else if (landing != null) 0f else paintedTranslation,
             if (held != null) ordinaryVerticalHoldAlpha else if (landing != null) rapidLandingMetadataAlpha else paintedAlpha,
             if (held != null || landing != null) 0f else paintedClipTop, mask,
-            originRowIndex = selection?.rowIndex ?: -1))
+            originRowIndex = selection?.rowIndex ?: -1)
+        if (burstOriginFrame == null && selection?.isXl == false &&
+            frame.metadata?.rowKey == selection?.rowKey && frame.alpha > 0f)
+            burstOriginFrame = frame
+        rapidPresentation.capture(frame)
     }
 
     fun advanceBurstOutgoingMask(consumed: Float) {
@@ -569,6 +588,17 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     fun retainedBurstOutgoingMask(): Pair<Float, Float>? = retainedBurstPresentation?.mask
 
     fun retainedPresentationForLayout(layout: LazyListLayoutInfo?): XlRetainedPresentation? {
+        if (returningBurstToOrigin) {
+            val origin = burstOriginFrame ?: return null
+            val target = selection ?: return null
+            val info = layout ?: return null
+            val offset = incomingTranslation(info, ordinaryTop.value * density, density)
+                ?.plus(continuousLandingOffsetPx(target.rowKey)) ?: return null
+            // Anchor the returning hero to the real row, not the retired
+            // accumulated scroll distance (which may have overshot).
+            return origin.copy(translation = offset,
+                mask = offset to (offset + ordinaryTop.value * density))
+        }
         val frame = retainedBurstPresentation ?: return null
         val target = selection?.takeIf { it.isXl } ?: return frame
         val info = layout ?: return frame
@@ -614,7 +644,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     }
 
     fun noteVerticalPress(sign: Int, eventTime: Long, repeated: Boolean, ordinaryOnly: Boolean = false,
-        forceCompact: Boolean = false, retraceEntry: Boolean = false) {
+        forceCompact: Boolean = false, retraceEntry: Boolean = false,
+        preserveHeldBoundary: Boolean = false) {
         val hiddenExit = !ordinaryOnly && sign > 0 && hasUnrevealedDownwardExit()
         val alreadyRevealed = rapidLandingMetadataAlpha > 0f || ordinaryVerticalHold != null
         verticalKeyHeld = true
@@ -628,6 +659,17 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             ordinaryVerticalHoldReadyEpoch = -1
             verticalMetadataAlpha = 1f
         } else {
+            // The next ordinary-to-XL boundary owns this exact last frame.
+            // Do not let release of the hold substitute the selected title.
+            if (preserveHeldBoundary) ordinaryVerticalHold?.let { preview ->
+                selection?.let { selected ->
+                    paintedMetadata = XlMetadataSnapshot(selected.rowKey, preview)
+                    paintedTranslation = ordinaryVerticalHoldOffset
+                    paintedAlpha = ordinaryVerticalHoldAlpha
+                    paintedEpoch = metadataEpoch
+                    paintedClipTop = 0f
+                }
+            }
             releaseOrdinaryVerticalHero()
             verticalMetadataAlpha = 0f
         }
@@ -638,7 +680,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         val rapid = close
         lastVerticalPressTime = eventTime
         lastVerticalPressSign = sign
-        if (!ordinaryOnly && !retraceEntry && (forceCompact || repeated || rapid || continuousVerticalNavigation))
+        if (!ordinaryOnly && !retraceEntry && !preserveHeldBoundary &&
+            (forceCompact || repeated || rapid || continuousVerticalNavigation))
             beginContinuousNavigation()
         if (sign < 0 || ordinaryOnly || alreadyRevealed) interruptedHiddenXlExit = false
         else if (hiddenExit && continuousVerticalNavigation) interruptedHiddenXlExit = true
@@ -842,7 +885,11 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         val prepared = rapidLandingPlan != null && continuousLandingProgress >= 1f &&
             retainedBurstPresentation == null
         val aligned = kotlin.math.abs(remaining) <= 1f
-        if (accepted && prepared && aligned && !target.isXl) {
+        if (accepted && prepared && aligned && !target.isXl && returningBurstToOrigin) {
+            rapidLandingMaskProgress = 1f
+            rapidLandingMetadata = true
+            rapidLandingMetadataAlpha = 1f
+        } else if (accepted && prepared && aligned && !target.isXl) {
             val needsMask = rapidLandingPlan?.virtualClearancePx == 0f
             rapidLandingMaskProgress = if (needsMask)
                 (rapidLandingMaskProgress + dt / 0.12f).coerceAtMost(1f) else 1f
@@ -910,6 +957,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         XlNavigationTrace.event("LAND_FINISH") { "selected=${selection?.rowKey} collapsed=$continuousGapsCollapsed" }
         if (!continuousVerticalNavigation) return
         androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            val returning = burstOriginFrame?.metadata?.takeIf { returningBurstToOrigin &&
+                it.rowKey == selection?.rowKey }
             captureBurstOutgoingMask(null)
             clearContinuousLandingPaint()
             continuousGapsCollapsed = false
@@ -925,7 +974,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             verticalMetadataOutgoingRow = null
             verticalMetadataOutgoingGate = 0f
             metadataEpoch++
-            stationaryMetadata = selection?.takeUnless { it.isXl }?.let {
+            stationaryMetadata = returning ?: selection?.takeUnless { it.isXl }?.let {
                 XlMetadataSnapshot(it.rowKey, it.preview)
             }
         }
@@ -1272,6 +1321,19 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             if (focusConfirmed) deferredExitConfirmed = true
         }
         if (continuousVerticalNavigation) {
+            val previous = selection
+            val origin = burstOriginFrame
+            if (next.rowKey != previous?.rowKey) {
+                returningBurstToOrigin = previous?.isXl == true && !next.isXl &&
+                    origin?.metadata?.rowKey == next.rowKey &&
+                    origin.originRowIndex == next.rowIndex &&
+                    kotlin.math.abs(previous.rowIndex - next.rowIndex) == 1
+                if (returningBurstToOrigin) {
+                    // The old outgoing owner must not independently retire
+                    // or keep the landing plan from completing.
+                    rapidPresentation.clear()
+                }
+            }
             if (next.isXl) interruptedHiddenXlExit = false
             selection = next
             if (focusConfirmed) confirmedRowKey = next.rowKey
@@ -2265,7 +2327,8 @@ internal fun ModernXlAwareHeroTitleBlock(
                 val incomingOffset = if (enabled && move != null && !outgoing && !move.deferOrdinaryReveal && !move.downwardExit && scene.stationaryMetadata == null)
                     scene.incomingTranslation(list.layoutInfo, ordinaryTopPx, density) else 0f
                 val liveRetained = scene.retainedPresentationForLayout(
-                    if (scene.retainedBurstIdentity != null && scene.selection?.isXl == true) list.layoutInfo else null
+                    if (scene.retainedBurstIdentity != null &&
+                        (scene.selection?.isXl == true || scene.returningBurstToOrigin)) list.layoutInfo else null
                 )?.takeIf {
                     enabled && scene.navigationPresentationFrozen && it.metadata == active && it.epoch == epoch
                 }
