@@ -208,7 +208,10 @@ internal data class XlSceneTransition(
     // Carry the fixed follower's paint offset across an interrupted compact
     // downward exit. The reverse spring can then reuse the SAME measured gap
     // instead of briefly materializing it and snapping the LazyColumn anchor.
-    val interruptedFollowerPaintPx: Float? = null
+    val interruptedFollowerPaintPx: Float? = null,
+    // Returning to the same ordinary row before XL has settled should
+    // reuse its original hero, even if it was momentarily offscreen.
+    val returningMetadata: XlMetadataSnapshot? = null
 ) {
     val upwardExit = from.isXl && !to.isXl && to.rowIndex < from.rowIndex
     val downwardExit = from.isXl && !to.isXl && to.rowIndex > from.rowIndex
@@ -602,8 +605,16 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     var interruptedHiddenXlExit by mutableStateOf(false)
         private set
 
+    fun isInterruptedXlEntryReturn(destinationKey: String?): Boolean {
+        val move = transition ?: return false
+        return !continuousVerticalNavigation && fastReturn == null &&
+            !move.rowsSettled && !move.from.isXl && move.to.isXl &&
+            move.from.rowIndex < move.to.rowIndex &&
+            selection?.rowKey == move.to.rowKey && destinationKey == move.from.rowKey
+    }
+
     fun noteVerticalPress(sign: Int, eventTime: Long, repeated: Boolean, ordinaryOnly: Boolean = false,
-        forceCompact: Boolean = false) {
+        forceCompact: Boolean = false, retraceEntry: Boolean = false) {
         val hiddenExit = !ordinaryOnly && sign > 0 && hasUnrevealedDownwardExit()
         val alreadyRevealed = rapidLandingMetadataAlpha > 0f || ordinaryVerticalHold != null
         verticalKeyHeld = true
@@ -627,7 +638,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         val rapid = close
         lastVerticalPressTime = eventTime
         lastVerticalPressSign = sign
-        if (!ordinaryOnly && (forceCompact || repeated || rapid || continuousVerticalNavigation)) beginContinuousNavigation()
+        if (!ordinaryOnly && !retraceEntry && (forceCompact || repeated || rapid || continuousVerticalNavigation))
+            beginContinuousNavigation()
         if (sign < 0 || ordinaryOnly || alreadyRevealed) interruptedHiddenXlExit = false
         else if (hiddenExit && continuousVerticalNavigation) interruptedHiddenXlExit = true
     }
@@ -1336,11 +1348,18 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             if (next.isXl) expandedXlRows.remove(next.rowKey)
             return
         }
-        val sameOwnerReturn = paintedMetadata?.rowKey == next.rowKey && paintedAlpha > 0f
+        val returningMetadata = previousMove?.takeIf {
+            !it.rowsSettled && !it.from.isXl && it.to.isXl &&
+                it.from.rowIndex < it.to.rowIndex && previous.isXl &&
+                previous.rowKey == it.to.rowKey && next.rowKey == it.from.rowKey
+        }?.outgoingMetadata?.takeIf { it.rowKey == next.rowKey }
+        val sameOwnerReturn = returningMetadata != null ||
+            (paintedMetadata?.rowKey == next.rowKey && paintedAlpha > 0f)
         val outgoing = if (!sameOwnerReturn && (!previous.isXl || carrying)) {
             paintedMetadata?.takeIf { paintedAlpha > 0f && (it.rowKey == previous.rowKey || carrying) }
         } else null
-        if (sameOwnerReturn) metadataEpoch = paintedEpoch
+        if (returningMetadata != null) metadataEpoch = checkNotNull(previousMove).outgoingMetadataEpoch
+        else if (sameOwnerReturn) metadataEpoch = paintedEpoch
         else if (!next.isXl && (previous.isXl || carrying)) metadataEpoch++
         if (previous.isXl && !next.isXl) metadataHeights[next.rowKey]?.takeIf { it > 0f }?.let { height ->
             if (metadataLayoutHeightPx > 0f) metadataRestingTop +=
@@ -1355,7 +1374,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             paintedEpoch, sameOwnerReturn, if (outgoing == paintedMetadata) paintedClipTop else 0f,
             outgoingHeadroomPx = outgoing?.let { gapPx(it.rowKey).toFloat() } ?: 0f,
             earlyPreviewReturn = next.isXl && next.rowIndex < previous.rowIndex && !interruptedReturn,
-            interruptedFollowerPaintPx = compactPaintHandoff
+            interruptedFollowerPaintPx = compactPaintHandoff,
+            returningMetadata = returningMetadata
         )
         transition = move
         // An isolated Up out of XL reveals a prepared ordinary block by
@@ -2205,7 +2225,7 @@ internal fun ModernXlAwareHeroTitleBlock(
         scene.ordinaryVerticalHold != null -> selected?.let {
             XlMetadataSnapshot(it.rowKey, checkNotNull(scene.ordinaryVerticalHold))
         }
-        move != null -> scene.stationaryMetadata ?: selected?.let { XlMetadataSnapshot(it.rowKey, it.preview) }
+        move != null -> move.returningMetadata ?: scene.stationaryMetadata ?: selected?.let { XlMetadataSnapshot(it.rowKey, it.preview) }
         else -> scene.stationaryMetadata ?: (if (backdrop.owned) selected?.preview else resolvedHero)?.let {
             XlMetadataSnapshot(selected?.rowKey.orEmpty(), it)
         }
