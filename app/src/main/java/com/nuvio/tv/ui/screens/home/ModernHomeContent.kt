@@ -5229,15 +5229,11 @@ private fun EnhancedModernHomeRowsListBoundary(
         }
     }
 
-    // Keep the same ordinary metadata/backdrop throughout the physical
-    // slide, then release it once, after the last tap and scroll settlement.
-    LaunchedEffect(xlScene, xlSceneEnabled, xlScene.verticalMetadataEpoch,
-        xlScene.verticalKeyHeld, xlScene.ordinaryVerticalHold != null) {
-        if (!xlSceneEnabled || xlScene.ordinaryVerticalHold == null ||
-            xlScene.verticalKeyHeld) return@LaunchedEffect
-        val epoch = xlScene.verticalMetadataEpoch
-        // Finish the existing metadata translation without restarting its
-        // content or changing the ordinary scrolling animation.
+    // Finish the held entrance independently of physical key release.
+    // Subsequent ordinary keys do not stop or restart this animation.
+    LaunchedEffect(xlScene, xlSceneEnabled, xlScene.ordinaryHoldAnimationEpoch) {
+        if (!xlSceneEnabled || xlScene.ordinaryVerticalHold == null) return@LaunchedEffect
+        val owner = xlScene.ordinaryHoldAnimationEpoch
         val initialOffset = xlScene.ordinaryVerticalHoldOffset
         val initialAlpha = xlScene.ordinaryVerticalHoldAlpha
         if (initialOffset != 0f || initialAlpha < 1f) {
@@ -5245,11 +5241,22 @@ private fun EnhancedModernHomeRowsListBoundary(
             // fully opaque snap. Retapping retains the latest progress.
             androidx.compose.animation.core.animate(0f, 1f,
                 animationSpec = androidx.compose.animation.core.tween(180)) { fraction, _ ->
-                xlScene.advanceOrdinaryHoldOffset(epoch, initialOffset * (1f - fraction))
-                xlScene.advanceOrdinaryHoldAlpha(epoch, initialAlpha + (1f - initialAlpha) * fraction)
+                if (xlScene.ordinaryHoldAnimationEpoch == owner) {
+                    val epoch = xlScene.verticalMetadataEpoch
+                    xlScene.advanceOrdinaryHoldOffset(epoch, initialOffset * (1f - fraction))
+                    xlScene.advanceOrdinaryHoldAlpha(epoch, initialAlpha + (1f - initialAlpha) * fraction)
+                }
             }
-            delay((XL_CONTINUOUS_NAV_INTERVAL_MS - 180L).coerceAtLeast(0L))
-        } else delay(XL_CONTINUOUS_NAV_INTERVAL_MS)
+        }
+    }
+
+    // Only the content replacement uses the latest release/debounce.
+    LaunchedEffect(xlScene, xlSceneEnabled, xlScene.verticalMetadataEpoch,
+        xlScene.verticalKeyHeld, xlScene.ordinaryVerticalHold != null) {
+        if (!xlSceneEnabled || xlScene.ordinaryVerticalHold == null ||
+            xlScene.verticalKeyHeld) return@LaunchedEffect
+        val epoch = xlScene.verticalMetadataEpoch
+        delay(XL_CONTINUOUS_NAV_INTERVAL_MS)
         repeat(2) { withFrameNanos { } }
         snapshotFlow { !verticalRowListState.isScrollInProgress && xlScene.transition == null &&
             xlScene.interruptedRelocation == null }.first { it }
@@ -6266,6 +6273,13 @@ private fun EnhancedModernHomeRowsListBoundary(
                     val nextRow = currentCarouselRows.getOrNull(sourceIndex + if (isUp) -1 else 1)
                     val retraceEntry = isUp && native.repeatCount == 0 &&
                         currentXlScene.isInterruptedXlEntryReturn(nextRow?.key)
+                    // The ordinary hero is still finishing its entrance.
+                    // Entering the XL above it must preserve the measured
+                    // XL-to-portrait clearance until that hero has left.
+                    val preserveHeldBoundary = isUp && native.repeatCount == 0 &&
+                        sourceRow?.isXl == false && nextRow?.isXl == true &&
+                        !currentXlScene.continuousVerticalNavigation &&
+                        currentXlScene.ordinaryVerticalHold != null
                     // An ordinary continuation is not an XL burst, even if
                     // its incoming metadata is still sliding or fading in.
                     val ordinaryPair = native.repeatCount == 0 &&
@@ -6290,14 +6304,14 @@ private fun EnhancedModernHomeRowsListBoundary(
                                 currentXlScene.transition?.let {
                                     it.downwardExit && (!it.rowsSettled || currentXlScene.exitMetadataAlpha < 1f)
                                 } == true)))
-                    val collapsing = !ordinaryOnly && !retraceEntry &&
+                    val collapsing = !ordinaryOnly && !retraceEntry && !preserveHeldBoundary &&
                         currentXlScene.willCollapseOnVerticalPress(native.eventTime, native.repeatCount > 0, forceCompact)
                     val anchor = if (collapsing) compactScrollAnchor() else null
                     if (!ordinaryOnly && (collapsing || currentXlScene.continuousVerticalNavigation))
                         captureRapidPresentation()
                     currentXlScene.noteVerticalPress(if (isUp) -1 else 1, native.eventTime,
                         native.repeatCount > 0, ordinaryOnly = ordinaryOnly, forceCompact = forceCompact,
-                        retraceEntry = retraceEntry)
+                        retraceEntry = retraceEntry, preserveHeldBoundary = preserveHeldBoundary)
                     if (anchor != null && currentXlScene.continuousGapsCollapsed)
                         applyCompactHandoff(anchor)
                     if (native.repeatCount == 0 && currentXlScene.continuousVerticalNavigation) {
