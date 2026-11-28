@@ -6264,6 +6264,8 @@ private fun EnhancedModernHomeRowsListBoundary(
                         ?: currentCarouselRows.indexOfFirst { it.key == focusHolder.activeRowKey }
                     val sourceRow = currentCarouselRows.getOrNull(sourceIndex)
                     val nextRow = currentCarouselRows.getOrNull(sourceIndex + if (isUp) -1 else 1)
+                    val retraceEntry = isUp && native.repeatCount == 0 &&
+                        currentXlScene.isInterruptedXlEntryReturn(nextRow?.key)
                     // An ordinary continuation is not an XL burst, even if
                     // its incoming metadata is still sliding or fading in.
                     val ordinaryPair = native.repeatCount == 0 &&
@@ -6288,13 +6290,14 @@ private fun EnhancedModernHomeRowsListBoundary(
                                 currentXlScene.transition?.let {
                                     it.downwardExit && (!it.rowsSettled || currentXlScene.exitMetadataAlpha < 1f)
                                 } == true)))
-                    val collapsing = !ordinaryOnly &&
+                    val collapsing = !ordinaryOnly && !retraceEntry &&
                         currentXlScene.willCollapseOnVerticalPress(native.eventTime, native.repeatCount > 0, forceCompact)
                     val anchor = if (collapsing) compactScrollAnchor() else null
                     if (!ordinaryOnly && (collapsing || currentXlScene.continuousVerticalNavigation))
                         captureRapidPresentation()
                     currentXlScene.noteVerticalPress(if (isUp) -1 else 1, native.eventTime,
-                        native.repeatCount > 0, ordinaryOnly = ordinaryOnly, forceCompact = forceCompact)
+                        native.repeatCount > 0, ordinaryOnly = ordinaryOnly, forceCompact = forceCompact,
+                        retraceEntry = retraceEntry)
                     if (anchor != null && currentXlScene.continuousGapsCollapsed)
                         applyCompactHandoff(anchor)
                     if (native.repeatCount == 0 && currentXlScene.continuousVerticalNavigation) {
