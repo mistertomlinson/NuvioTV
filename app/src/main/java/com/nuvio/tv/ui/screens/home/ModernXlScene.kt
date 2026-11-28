@@ -512,6 +512,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     fun noteVerticalRelease() { verticalKeyHeld = false }
 
     fun startHeldVerticalScroll() {
+        returningBurstToOrigin = false
+        clearReturnedHeroContinuation()
         continuousHeldScroll = true
         verticalKeyHeld = true
         beginContinuousNavigation()
@@ -551,18 +553,41 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     private var burstOriginFrame by mutableStateOf<XlRetainedPresentation?>(null)
     var returningBurstToOrigin by mutableStateOf(false)
         private set
+    // A return followed by another ordinary key retains the same hero.
+    // The selected row, rather than the abandoned landscape row, owns
+    // its entering mask and the restoration of any XL gap above it.
+    var continuingReturnedHero by mutableStateOf(false)
+        private set
+    private var continuedHeroOffset by mutableStateOf<Float?>(null)
+    private var continuedHeroStart = 0f
+    private var continuedHeroSeconds = 0f
+    private fun clearReturnedHeroContinuation() {
+        continuingReturnedHero = false
+        continuedHeroOffset = null
+        continuedHeroStart = 0f
+        continuedHeroSeconds = 0f
+    }
     val retainedBurstIdentity: XlRetainedPresentation?
         get() = if (returningBurstToOrigin) burstOriginFrame else rapidPresentation.identity
 
-    fun captureBurstOutgoingMask(mask: Pair<Float, Float>?) {
+    fun captureBurstOutgoingMask(mask: Pair<Float, Float>?, layout: LazyListLayoutInfo? = null) {
         if (mask == null) {
             rapidPresentation.clear()
             burstOriginFrame = null
             returningBurstToOrigin = false
+            clearReturnedHeroContinuation()
             return
         }
         if (mask.first >= mask.second || mask.second <= 0f ||
             mask.first >= screenHeight.value * density) return
+        if (returningBurstToOrigin) {
+            // The frozen renderer intentionally does not publish paintedMetadata.
+            // Capture its live owner, never fabricate a mask-only frame from
+            // stale ordinary draw callbacks during another interruption.
+            val frame = retainedPresentationForLayout(layout) ?: return
+            rapidPresentation.capture(frame.copy(originRowIndex = selection?.rowIndex ?: frame.originRowIndex))
+            return
+        }
         val landing = selection?.takeIf { rapidLandingMetadata && !it.isXl }
         val held = ordinaryVerticalHold?.let { preview ->
             selection?.takeUnless { it.isXl }?.let { XlMetadataSnapshot(it.rowKey, preview) }
@@ -592,8 +617,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             val origin = burstOriginFrame ?: return null
             val target = selection ?: return null
             val info = layout ?: return null
-            val offset = incomingTranslation(info, ordinaryTop.value * density, density)
-                ?.plus(continuousLandingOffsetPx(target.rowKey)) ?: return null
+            val offset = continuedHeroOffset ?: (incomingTranslation(info, ordinaryTop.value * density, density)
+                ?.plus(continuousLandingOffsetPx(target.rowKey)) ?: return null)
             // Anchor the returning hero to the real row, not the retired
             // accumulated scroll distance (which may have overshot).
             return origin.copy(translation = offset,
@@ -871,15 +896,25 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         } else if (accepted && xlLandingAligned(remaining)) {
             retireRetainedPresentationAtLanding(dt)
         }
-        if (!verticalKeyHeld && rapidLandingReleasedSeconds >= 0.07f &&
-            kotlin.math.abs(remaining) <= 180f * density && rapidLandingPlan == null &&
-            retainedBurstPresentation == null) {
+        // Restore the XL clearance while approaching the next ordinary
+        // row, not after the old landscape's mask has travelled offscreen.
+        // For this specific continuation, prepare on the first finite
+        // approach frame; further keys can still retarget the paint plan.
+        val canPrepare = (continuingReturnedHero && remaining.isFinite()) ||
+            (!verticalKeyHeld && rapidLandingReleasedSeconds >= 0.07f &&
+                kotlin.math.abs(remaining) <= 180f * density)
+        if (canPrepare && rapidLandingPlan == null && retainedBurstPresentation == null) {
             val prepared = plan(target)
             rapidLandingPlan = prepared
             retargetLandingPaint(prepared.offsets)
             XlNavigationTrace.event("RAPID_LANDING_ARM") { "row=${target.rowKey} remaining=$remaining clearance=${prepared.virtualClearancePx}" }
         }
         advanceLandingPaint(dt)
+        if (continuingReturnedHero && continuedHeroOffset != null) {
+            continuedHeroSeconds = (continuedHeroSeconds + dt).coerceAtMost(0.18f)
+            val t = continuedHeroSeconds / 0.18f
+            continuedHeroOffset = continuedHeroStart * (1f - t * t * (3f - 2f * t))
+        }
         // A new input invalidates the plan immediately. While a burst is
         // still possible only rows move: no intermediate metadata appears.
         val prepared = rapidLandingPlan != null && continuousLandingProgress >= 1f &&
@@ -957,8 +992,9 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         XlNavigationTrace.event("LAND_FINISH") { "selected=${selection?.rowKey} collapsed=$continuousGapsCollapsed" }
         if (!continuousVerticalNavigation) return
         androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-            val returning = burstOriginFrame?.metadata?.takeIf { returningBurstToOrigin &&
-                it.rowKey == selection?.rowKey }
+            val returnedFrame = burstOriginFrame?.takeIf { returningBurstToOrigin }
+            val returning = returnedFrame?.metadata?.takeIf { it.rowKey == selection?.rowKey }
+            val continued = continuingReturnedHero
             captureBurstOutgoingMask(null)
             clearContinuousLandingPaint()
             continuousGapsCollapsed = false
@@ -973,7 +1009,9 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             verticalMetadataAlpha = 1f
             verticalMetadataOutgoingRow = null
             verticalMetadataOutgoingGate = 0f
-            metadataEpoch++
+            // Keep the hero slot through the final ordinary title crossfade.
+            if (continued && returnedFrame != null) metadataEpoch = returnedFrame.epoch
+            else metadataEpoch++
             stationaryMetadata = returning ?: selection?.takeUnless { it.isXl }?.let {
                 XlMetadataSnapshot(it.rowKey, it.preview)
             }
@@ -1324,13 +1362,34 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             val previous = selection
             val origin = burstOriginFrame
             if (next.rowKey != previous?.rowKey) {
-                returningBurstToOrigin = previous != null && previous.isXl && !next.isXl &&
+                val continueOrdinary = returningBurstToOrigin && previous != null &&
+                    !previous.isXl && !next.isXl && origin?.metadata != null &&
+                    kotlin.math.abs(previous.rowIndex - next.rowIndex) == 1
+                val directReturn = previous != null && previous.isXl && !next.isXl &&
                     origin != null && origin.metadata?.rowKey == next.rowKey &&
                     origin.originRowIndex == next.rowIndex &&
                     kotlin.math.abs(previous.rowIndex - next.rowIndex) == 1
+                returningBurstToOrigin = directReturn || continueOrdinary
+                clearReturnedHeroContinuation()
+                if (continueOrdinary) {
+                    continuingReturnedHero = true
+                    // If the original hero is already visible, finish its
+                    // entrance in screen space, just like normal ordinary
+                    // navigation. Otherwise bring it in with the new row.
+                    val frame = rapidPresentation.outgoing
+                    val block = frame?.metadata
+                    if (frame != null && block != null && frame.alpha > 0f) {
+                        val top = metadataTopFor(block.rowKey).value * density + frame.translation
+                        val height = metadataHeights[block.rowKey] ?: metadataHeightPx
+                        if (height > 0f && top + height > 0f && top < screenHeight.value * density) {
+                            continuedHeroStart = frame.translation.coerceAtMost(0f)
+                            continuedHeroOffset = continuedHeroStart
+                        }
+                    }
+                }
                 if (returningBurstToOrigin) {
-                    // The old outgoing owner must not independently retire
-                    // or keep the landing plan from completing.
+                    // No independently travelling/retiring mask may obscure
+                    // the newly focused ordinary row.
                     rapidPresentation.clear()
                 }
             }
