@@ -705,6 +705,19 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             selection?.rowKey == move.to.rowKey && destinationKey == move.from.rowKey
     }
 
+    // A late return to the same XL, after the ordinary row has landed but
+    // while its hero is still fading in, already has a real measured hero
+    // gap. Compact takeover would remove that gap and push the retained
+    // mask/metadata down across the ordinary posters to avoid the XL.
+    fun isReversingVisibleDownwardExit(destinationKey: String?): Boolean {
+        val move = transition ?: return false
+        return !continuousVerticalNavigation && fastReturn == null &&
+            move.downwardExit && move.rowsSettled && verticalMotion == null &&
+            selection?.rowKey == move.to.rowKey && destinationKey == move.from.rowKey &&
+            gapPx(move.to.rowKey) > 0 && paintedMetadata?.rowKey == move.to.rowKey &&
+            paintedAlpha > 0f && paintedAlpha < 1f
+    }
+
     fun noteVerticalPress(sign: Int, eventTime: Long, repeated: Boolean, ordinaryOnly: Boolean = false,
         forceCompact: Boolean = false, retraceEntry: Boolean = false,
         preserveHeldBoundary: Boolean = false) {
