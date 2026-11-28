@@ -1113,4 +1113,64 @@ class XlSceneStateTest {
         assertFalse(scene.isInterruptedXlEntryReturn(ordinary.rowKey))
     }
 
+    @Test fun `direct compact return to ordinary origin restores its travelling hero without growing a new mask`() {
+        val ordinary = selection("Landscape", 1)
+        val xl = selection("XL", 2, true)
+        val scene = XlSceneState(ordinary)
+        val painted = XlMetadataSnapshot(ordinary.rowKey, ordinary.preview.copy(description = "Original painted hero"))
+        scene.recordMetadata(painted)
+        scene.captureBurstOutgoingMask(0f to 260f)
+        scene.beginContinuousNavigation()
+        scene.focus(xl, layout())
+        scene.advanceBurstOutgoingMask(600f)
+        assertNull(scene.retainedBurstPresentation)
+        scene.noteVerticalPress(-1, 1000L, false)
+        scene.focus(ordinary, layout())
+        scene.noteVerticalRelease()
+        assertTrue(scene.returningBurstToOrigin)
+        assertEquals(painted, scene.retainedBurstIdentity?.metadata)
+        val anchor = scene.posterAnchorPx(ordinary) - scene.headerPx(ordinary.rowKey)
+        val info = positionedLayout(ordinary.rowKey to (anchor - 100))
+        val frame = checkNotNull(scene.retainedPresentationForLayout(info))
+        assertEquals(-100f, frame.translation, 0f)
+        assertEquals(1f, frame.alpha, 0f)
+        assertEquals(-100f to 160f, xlSceneMetadataMask(scene, info, true, 260f, 1f))
+        val plan = XlLandingPaintPlan(emptyMap(), 0f)
+        repeat(50) { scene.advanceRapidLanding(ordinary, 0f, 0.016f) { plan } }
+        assertTrue(scene.rapidLandingReady)
+        scene.prepareContinuousLanding(emptyList())
+        scene.finishContinuousNavigation()
+        assertFalse(scene.returningBurstToOrigin)
+        assertEquals(painted, scene.stationaryMetadata)
+    }
+
+    @Test fun `third Up preserves held hero and existing measured gap instead of collapsing XL clearance`() {
+        val bottom = selection("BottomXL", 3, true)
+        val landscape = selection("Landscape", 2)
+        val portrait = selection("Portrait", 1)
+        val upper = selection("UpperXL", 0, true)
+        val scene = XlSceneState(bottom)
+        scene.noteVerticalPress(-1, 1000L, false)
+        scene.focus(landscape, layout(), focusConfirmed = false)
+        scene.noteVerticalRelease()
+        scene.recordMetadata(XlMetadataSnapshot(landscape.rowKey, landscape.preview), translation = -70f)
+        assertTrue(scene.retainXlExitForOrdinaryNavigation(layout()))
+        val entranceOwner = scene.ordinaryHoldAnimationEpoch
+        scene.noteVerticalPress(-1, 1350L, false, ordinaryOnly = true)
+        scene.focus(portrait, layout())
+        assertEquals(entranceOwner, scene.ordinaryHoldAnimationEpoch)
+        scene.advanceOrdinaryHoldOffset(scene.verticalMetadataEpoch, -40f)
+        scene.noteVerticalRelease()
+        scene.headroomValues[portrait.rowKey] = 250.dp
+        scene.noteVerticalPress(-1, 1700L, false, preserveHeldBoundary = true)
+        scene.focus(upper, layout(), focusConfirmed = false)
+        assertFalse(scene.continuousVerticalNavigation)
+        assertEquals(250, scene.gapPx(portrait.rowKey))
+        val move = checkNotNull(scene.transition)
+        assertEquals(landscape.preview, move.outgoingMetadata?.preview)
+        assertEquals(portrait.rowKey, move.outgoingMetadata?.rowKey)
+        assertEquals(-40f, move.initialMetadataTranslation, 0f)
+        assertEquals(1f, move.initialMetadataAlpha, 0f)
+    }
+
 }
