@@ -1324,8 +1324,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             val previous = selection
             val origin = burstOriginFrame
             if (next.rowKey != previous?.rowKey) {
-                returningBurstToOrigin = previous?.isXl == true && !next.isXl &&
-                    origin?.metadata?.rowKey == next.rowKey &&
+                returningBurstToOrigin = previous != null && previous.isXl && !next.isXl &&
+                    origin != null && origin.metadata?.rowKey == next.rowKey &&
                     origin.originRowIndex == next.rowIndex &&
                     kotlin.math.abs(previous.rowIndex - next.rowIndex) == 1
                 if (returningBurstToOrigin) {
