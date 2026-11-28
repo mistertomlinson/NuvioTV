@@ -5136,8 +5136,9 @@ private fun EnhancedModernHomeRowsListBoundary(
         verticalRowListState.requestScrollToItem(anchor.first, anchor.second)
     }
 
-    fun captureRapidPresentation() {
+    fun captureRapidPresentation(cancelPartialClearanceReveal: Boolean = false) {
         val scene = currentXlScene
+        if (cancelPartialClearanceReveal && scene.cancelPartialClearanceRevealOnUp()) return
         // A not-yet-revealed downward destination has no outgoing hero
         // to carry. Its reserved ordinary band must not mask an exiting row.
         if (scene.hasUnrevealedDownwardExit()) return
@@ -6309,7 +6310,8 @@ private fun EnhancedModernHomeRowsListBoundary(
                         currentXlScene.willCollapseOnVerticalPress(native.eventTime, native.repeatCount > 0, forceCompact)
                     val anchor = if (collapsing) compactScrollAnchor() else null
                     if (!ordinaryOnly && (collapsing || currentXlScene.continuousVerticalNavigation))
-                        captureRapidPresentation()
+                        captureRapidPresentation(cancelPartialClearanceReveal = isUp &&
+                            sourceRow?.isXl == false && nextRow?.isXl == false)
                     currentXlScene.noteVerticalPress(if (isUp) -1 else 1, native.eventTime,
                         native.repeatCount > 0, ordinaryOnly = ordinaryOnly, forceCompact = forceCompact,
                         retraceEntry = retraceEntry, preserveHeldBoundary = preserveHeldBoundary)
