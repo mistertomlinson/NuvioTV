@@ -712,10 +712,13 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     fun isReversingVisibleDownwardExit(destinationKey: String?): Boolean {
         val move = transition ?: return false
         return !continuousVerticalNavigation && fastReturn == null &&
-            move.downwardExit && move.rowsSettled && verticalMotion == null &&
+            // The physical coupled spring sets compactRowRested before
+            // the debounced transition observer publishes rowsSettled.
+            // The reveal and its real mask can already be active then.
+            move.downwardExit && (compactRowRested || move.rowsSettled) && verticalMotion == null &&
             selection?.rowKey == move.to.rowKey && destinationKey == move.from.rowKey &&
-            gapPx(move.to.rowKey) > 0 && paintedMetadata?.rowKey == move.to.rowKey &&
-            paintedAlpha > 0f && paintedAlpha < 1f
+            gapPx(move.to.rowKey) > 0 &&
+            (paintedAlpha <= 0f || (paintedMetadata?.rowKey == move.to.rowKey && paintedAlpha < 1f))
     }
 
     fun noteVerticalPress(sign: Int, eventTime: Long, repeated: Boolean, ordinaryOnly: Boolean = false,
