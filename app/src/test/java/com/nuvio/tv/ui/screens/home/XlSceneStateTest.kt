@@ -1078,4 +1078,39 @@ class XlSceneStateTest {
         assertFalse(ordinary.continuousVerticalNavigation)
     }
 
+    @Test fun `interrupted Down into XL returns the original ordinary hero even after it left the screen`() {
+        val ordinary = selection("Landscape", 1)
+        val xl = selection("XL", 2, true)
+        val scene = XlSceneState(ordinary)
+        val enriched = ordinary.preview.copy(description = "Already painted ordinary hero")
+        scene.recordMetadata(XlMetadataSnapshot(ordinary.rowKey, enriched))
+        val originalEpoch = scene.metadataEpoch
+        scene.noteVerticalPress(1, 1000L, false)
+        scene.focus(xl, layout(), focusConfirmed = false)
+        scene.noteVerticalRelease()
+        assertTrue(scene.isInterruptedXlEntryReturn(ordinary.rowKey))
+        assertFalse(scene.isInterruptedXlEntryReturn("Earlier"))
+        scene.hideMetadata()
+        scene.noteVerticalPress(-1, 1160L, false, retraceEntry = true)
+        scene.focus(ordinary, layout(), focusConfirmed = false)
+        scene.noteVerticalRelease()
+        assertFalse("A direct return must not collapse the original boundary", scene.continuousVerticalNavigation)
+        val move = checkNotNull(scene.transition)
+        assertTrue(move.upwardExit)
+        assertTrue(move.keepMetadataVisible)
+        assertEquals(enriched, move.returningMetadata?.preview)
+        assertEquals(originalEpoch, scene.metadataEpoch)
+        assertEquals(1f, scene.verticalMetadataAlpha, 0f)
+        val anchor = scene.posterAnchorPx(ordinary) - scene.headerPx(ordinary.rowKey) -
+            scene.gapPx(ordinary.rowKey)
+        for (offset in listOf(-180, -100, -40, 0)) {
+            val info = positionedLayout(ordinary.rowKey to (anchor + offset))
+            assertEquals(offset.toFloat() to (260f + offset),
+                xlSceneMetadataMask(scene, info, true, 260f, 1f))
+        }
+        scene.rowsSettled(move.id)
+        scene.complete(move.id)
+        assertFalse(scene.isInterruptedXlEntryReturn(ordinary.rowKey))
+    }
+
 }
