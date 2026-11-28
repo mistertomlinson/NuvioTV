@@ -5142,9 +5142,10 @@ private fun EnhancedModernHomeRowsListBoundary(
         // to carry. Its reserved ordinary band must not mask an exiting row.
         if (scene.hasUnrevealedDownwardExit()) return
         val top = scene.ordinaryTop.value * scene.density
-        val mask = xlSceneMetadataMask(scene, verticalRowListState.layoutInfo, true, top, scene.density)
+        val layout = verticalRowListState.layoutInfo
+        val mask = xlSceneMetadataMask(scene, layout, true, top, scene.density)
             ?: if (scene.rapidLandingMetadata && scene.rapidLandingMetadataAlpha > 0f) 0f to top else null
-        if (mask != null) scene.captureBurstOutgoingMask(mask)
+        if (mask != null) scene.captureBurstOutgoingMask(mask, layout)
     }
 
     fun lastAnchorRemaining(): Float {
