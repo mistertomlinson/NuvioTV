@@ -1173,4 +1173,53 @@ class XlSceneStateTest {
         assertEquals(1f, move.initialMetadataAlpha, 0f)
     }
 
+    @Test fun `ordinary continuation of a compact reversal cannot drag an empty landscape mask over portrait posters`() {
+        val upper = selection("UpperXL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val landscape = selection("Landscape", 2)
+        val lower = selection("LowerXL", 3, true)
+        val scene = XlSceneState(landscape)
+        val painted = XlMetadataSnapshot(landscape.rowKey, landscape.preview)
+        scene.recordMetadata(painted)
+        scene.captureBurstOutgoingMask(0f to 260f)
+        scene.beginContinuousNavigation()
+        scene.focus(lower, layout())
+        scene.advanceBurstOutgoingMask(600f)
+        scene.noteVerticalPress(-1, 1000L, false)
+        scene.focus(landscape, layout())
+        scene.noteVerticalRelease()
+        assertTrue(scene.returningBurstToOrigin)
+        // Exactly the trace's third Up: the returning hero is still above
+        // the screen, but its reserved band has just begun entering.
+        val landscapeAnchor = scene.posterAnchorPx(landscape) - scene.headerPx(landscape.rowKey)
+        val before = positionedLayout(landscape.rowKey to (landscapeAnchor - 250))
+        val mask = checkNotNull(xlSceneMetadataMask(scene, before, true, 260f, 1f))
+        scene.captureBurstOutgoingMask(mask, before)
+        assertEquals("Capture the real returning snapshot, not a mask-only frame",
+            painted, scene.retainedBurstPresentation?.metadata)
+        scene.noteVerticalPress(-1, 1300L, false)
+        scene.focus(portrait, layout())
+        scene.noteVerticalRelease()
+        assertTrue(scene.continuingReturnedHero)
+        assertNull("No abandoned landscape mask may travel independently", scene.retainedBurstPresentation)
+        assertEquals(painted, scene.retainedBurstIdentity?.metadata)
+        val portraitAnchor = scene.posterAnchorPx(portrait) - scene.headerPx(portrait.rowKey)
+        val approach = positionedLayout(portrait.rowKey to (portraitAnchor - 500))
+        assertEquals(-500f to -240f, xlSceneMetadataMask(scene, approach, true, 260f, 1f))
+        val plan = XlLandingPaintPlan(mapOf(upper.rowKey to -580f), 72f)
+        repeat(10) { scene.advanceRapidLanding(portrait, -500f, 0.016f) { plan } }
+        assertTrue("The preceding XL must clear during travel, not after portrait alignment",
+            scene.continuousLandingOffsetPx(upper.rowKey) < -1f)
+        assertEquals(0f, scene.continuousLandingOffsetPx(portrait.rowKey), 0f)
+        val finalLayout = positionedLayout(portrait.rowKey to portraitAnchor)
+        assertEquals(0f to 260f, xlSceneMetadataMask(scene, finalLayout, true, 260f, 1f))
+        repeat(40) { scene.advanceRapidLanding(portrait, 0f, 0.016f) { plan } }
+        assertTrue(scene.rapidLandingReady)
+        scene.prepareContinuousLanding(emptyList())
+        scene.finishContinuousNavigation()
+        assertFalse(scene.continuingReturnedHero)
+        assertFalse(scene.returningBurstToOrigin)
+        assertEquals(portrait.preview, scene.stationaryMetadata?.preview)
+    }
+
 }
