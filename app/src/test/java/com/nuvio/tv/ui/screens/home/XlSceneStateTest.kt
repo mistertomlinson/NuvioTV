@@ -1222,4 +1222,51 @@ class XlSceneStateTest {
         assertEquals(portrait.preview, scene.stationaryMetadata?.preview)
     }
 
+    @Test fun `partly revealed clearance-only landscape cancels without masking the portrait on two Up presses`() {
+        val xl = selection("XL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val landscape = selection("Landscape", 2)
+        val scene = XlSceneState(xl)
+        scene.beginContinuousNavigation()
+        scene.focus(landscape, layout())
+        scene.noteVerticalRelease()
+        val plan = XlLandingPaintPlan(mapOf(portrait.rowKey to -579f), 579f)
+        repeat(60) {
+            if (scene.rapidLandingMetadataAlpha < 0.6f)
+                scene.advanceRapidLanding(landscape, 0f, 0.016f) { plan }
+        }
+        val alpha = scene.rapidLandingMetadataAlpha
+        assertTrue("Exercise a partly faded clearance-only reveal", alpha > 0f && alpha < 1f)
+        assertNull(xlSceneMetadataMask(scene, layout(), true, 260f, 1f))
+        assertTrue(scene.cancelPartialClearanceRevealOnUp())
+        assertEquals(alpha, scene.retainedPresentationForLayout(null)!!.alpha, 0f)
+        assertEquals(landscape.preview, scene.retainedBurstIdentity?.metadata?.preview)
+        scene.noteVerticalPress(-1, 1000L, false)
+        scene.focus(portrait, layout())
+        scene.noteVerticalRelease()
+        val returningPlan = XlLandingPaintPlan(emptyMap(), 0f)
+        var previousAlpha = alpha
+        repeat(3) {
+            scene.advanceRapidLanding(portrait, -500f, 0.016f) { returningPlan }
+            val frame = checkNotNull(scene.retainedPresentationForLayout(null))
+            assertTrue(frame.alpha < previousAlpha)
+            assertEquals(0f, frame.translation, 0f)
+            previousAlpha = frame.alpha
+            assertNull("No synthetic edge mask over portrait posters",
+                xlSceneMetadataMask(scene, layout(), true, 260f, 1f))
+        }
+        // A second Up during cancellation must not restart the fade or
+        // revive the partial landscape frame as an outgoing mask.
+        scene.captureBurstOutgoingMask(0f to 260f)
+        scene.noteVerticalPress(-1, 1060L, false)
+        scene.focus(xl, layout())
+        scene.noteVerticalRelease()
+        repeat(10) {
+            scene.advanceRapidLanding(xl, -200f, 0.016f) { returningPlan }
+            assertNull(xlSceneMetadataMask(scene, layout(), true, 260f, 1f))
+        }
+        assertNull(scene.retainedBurstIdentity)
+        assertNull(scene.retainedBurstPresentation)
+    }
+
 }
