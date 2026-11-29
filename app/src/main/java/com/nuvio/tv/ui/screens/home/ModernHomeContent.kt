@@ -4147,7 +4147,14 @@ fun ModernHomeContent(
             )
         }
         val verticalRowBringIntoViewSpec = rememberHomeVerticalScrollSpec(xlScene, hasXlRows,
-            ordinaryRowsTop, localDensity, defaultBringIntoViewSpec) { isFastScrolling }
+            ordinaryRowsTop, localDensity, defaultBringIntoViewSpec) {
+            // The sidebar returns to the exact previously focused card.
+            // Like the row-local horizontal spec, suppress relocation
+            // while that focus handoff is active. In XL the painted card
+            // is lifted 8dp from its measured navigation anchor.
+            isFastScrolling || (hasXlRows && xlScene.selection?.isXl == true &&
+                !isSidebarExpanded && sidebarFocusRestoreActive)
+        }
 
         // Slide+fade catalog rows on platform switch.
         // We keep a displayedPlatformId that lags behind selectedPlatformId —
@@ -6275,7 +6282,7 @@ private fun EnhancedModernHomeRowsListBoundary(
                     val nextRow = currentCarouselRows.getOrNull(sourceIndex + if (isUp) -1 else 1)
                     val retraceEntry = isUp && native.repeatCount == 0 &&
                         (currentXlScene.isInterruptedXlEntryReturn(nextRow?.key) ||
-                            currentXlScene.isReversingVisibleDownwardExit(nextRow?.key))
+                            currentXlScene.isDirectDownwardExitReturn(nextRow?.key))
                     // The ordinary hero is still finishing its entrance.
                     // Entering the XL above it must preserve the measured
                     // XL-to-portrait clearance until that hero has left.
