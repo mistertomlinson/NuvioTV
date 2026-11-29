@@ -211,7 +211,11 @@ internal data class XlSceneTransition(
     val interruptedFollowerPaintPx: Float? = null,
     // Returning to the same ordinary row before XL has settled should
     // reuse its original hero, even if it was momentarily offscreen.
-    val returningMetadata: XlMetadataSnapshot? = null
+    val returningMetadata: XlMetadataSnapshot? = null,
+    val interruptedFollowerEndExclusiveIndex: Int? = null,
+    val interruptedFollowerWholeSuffix: Boolean = false,
+    val retraceExitPhase: XlCoupledExitPhase? = null,
+    val reversePartialReveal: Boolean = false
 ) {
     val upwardExit = from.isXl && !to.isXl && to.rowIndex < from.rowIndex
     val downwardExit = from.isXl && !to.isXl && to.rowIndex > from.rowIndex
@@ -1163,6 +1167,11 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     // position without remeasuring LazyColumn items on every spring frame.
     var fixedFollowerTranslationPx by mutableFloatStateOf(0f)
         internal set
+    // The forward driver writes only primitive phase values on the UI thread.
+    // The return retains this record when the old owner is cancelled.
+    internal var coupledExitPhase: XlCoupledExitPhase? = null
+    var outgoingReversalAlpha by mutableFloatStateOf(0f)
+        internal set
     // An XL prefix uses a full measured spacer for landscape rows, but a
     // compact resting spacer for portrait rows so the next XL heading peeks.
     // On portrait focus entry, clearance is measured ONCE before the first
@@ -1277,6 +1286,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         // intact to the reverse motion. All other cancellations materialize
         // the current painted gap exactly once before dropping the layer.
         val frozen = verticalMotion
+        coupledExitPhase = null
         val handoff = preserveCompactFollowerPaint &&
             frozen?.fixedFollowerMeasurement == true
         if (!handoff) {
@@ -1492,6 +1502,9 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         val previousMove = transition
         val heldMetadata = stationaryMetadata
         var compactPaintHandoff: Float? = null
+        var interruptedFollowerEnd: Int? = null
+        var interruptedWholeSuffix = false
+        var retracePhase: XlCoupledExitPhase? = null
         val interruptedReturn = verticalMotion != null && previousMove?.downwardExit == true && next.rowKey == previousMove.from.rowKey
         if (previous?.rowKey != next.rowKey) {
             confirmedRowKey = null
@@ -1504,6 +1517,11 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             compactPaintHandoff = if (interruptedReturn &&
                 interrupted?.fixedFollowerMeasurement == true &&
                 interrupted.itemAnchor != null) fixedFollowerTranslationPx else null
+            if (compactPaintHandoff != null && interrupted != null) {
+                interruptedFollowerEnd = interrupted.followerEndExclusiveIndex
+                interruptedWholeSuffix = interrupted.coupledExit || interrupted.carryWholeFollowerSuffix
+                retracePhase = coupledExitPhase?.takeIf { it.motionId == interrupted.id }
+            }
             cancelVerticalMotion(preserveCompactFollowerPaint = compactPaintHandoff != null)
             interruptedRelocation = interrupted?.let { XlInterruptedRelocation(it.id, next.rowKey, previousJob) }
             if (interrupted != null && previousMove?.downwardExit == true && next.rowKey == previousMove.from.rowKey) {
@@ -1584,8 +1602,15 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             outgoingHeadroomPx = outgoing?.let { gapPx(it.rowKey).toFloat() } ?: 0f,
             earlyPreviewReturn = next.isXl && next.rowIndex < previous.rowIndex && !interruptedReturn,
             interruptedFollowerPaintPx = compactPaintHandoff,
-            returningMetadata = returningMetadata
+            returningMetadata = returningMetadata,
+            interruptedFollowerEndExclusiveIndex = interruptedFollowerEnd,
+            interruptedFollowerWholeSuffix = interruptedWholeSuffix,
+            retraceExitPhase = retracePhase,
+            reversePartialReveal = previousMove?.downwardExit == true &&
+                next.rowKey == previousMove.from.rowKey && outgoing != null &&
+                paintedAlpha > 0f && paintedAlpha < 1f
         )
+        outgoingReversalAlpha = move.initialMetadataAlpha
         transition = move
         // An isolated Up out of XL reveals a prepared ordinary block by
         // translation, not by fading it in after the row has arrived.
@@ -1614,7 +1639,9 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             // A delayed focus confirmation must not apply the old painted
             // handoff twice after this one-time fallback materialized it.
             if (transition?.id == move.id)
-                transition = move.copy(interruptedFollowerPaintPx = null)
+                transition = move.copy(interruptedFollowerPaintPx = null,
+                    interruptedFollowerEndExclusiveIndex = null, interruptedFollowerWholeSuffix = false,
+                    retraceExitPhase = null)
         }
     }
 
@@ -1685,11 +1712,18 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                     val motion = XlVerticalMotion(move.id, next.rowKey, from, to, scroll,
                         move.downwardExit, secondary, itemAnchor,
                         fixedFollowerMeasurement = move.downwardExit,
-                        followerEndExclusiveIndex = if (move.downwardExit && deferredDownwardExit) Int.MAX_VALUE else endOfOrdinarySuffix,
+                        followerEndExclusiveIndex = if (reverseFixedFollower)
+                            move.interruptedFollowerEndExclusiveIndex ?: endOfOrdinarySuffix
+                        else if (move.downwardExit && deferredDownwardExit) Int.MAX_VALUE else endOfOrdinarySuffix,
                         landscapePrefix = landscapePrefix,
                         fixedPrefixMeasurement = fixedPortraitPrefixOnEntry,
                         fixedReturnFollowerMeasurement = reverseFixedFollower,
-                        coupledExit = move.downwardExit && deferredDownwardExit)
+                        coupledExit = move.downwardExit && deferredDownwardExit,
+                        carryWholeFollowerSuffix = reverseFixedFollower && move.interruptedFollowerWholeSuffix,
+                        retraceExitPhase = move.retraceExitPhase?.takeIf {
+                            reverseFixedFollower && secondary != null &&
+                                kotlin.math.abs(secondary.from.value * density - it.splitAt(0f)) <= 2f
+                        })
                     // Establish the final measured row geometry BEFORE the
                     // focus paint gate. Its visual position stays unchanged:
                     // the identical difference is applied to all ordinary
@@ -1967,6 +2001,16 @@ internal fun ObserveXlSceneMotion(scene: XlSceneState, list: LazyListState) {
         if (move.earlyPreviewReturn) scene.startPreviewReturn(move.id)
         snapshotFlow { scene.outgoingMetadataOffscreen(list.layoutInfo) }.first { it }
         scene.releasePreviewGap(move.id)
+    }
+    // A partially revealed hero reverses from its last painted alpha;
+    // fully visible heroes retain the existing row-attached slide behavior.
+    LaunchedEffect(scene, id) {
+        if (move?.reversePartialReveal != true) return@LaunchedEffect
+        val start = move.initialMetadataAlpha
+        animate(start, 0f, animationSpec = tween(xlReversalDurationMs(220, start, 0f),
+            easing = LinearEasing)) { alpha, _ ->
+            if (scene.transition?.id == id) scene.outgoingReversalAlpha = alpha
+        }
     }
     LaunchedEffect(scene, list, id) {
         if (move?.downwardExit != true) return@LaunchedEffect
@@ -2501,7 +2545,10 @@ internal fun ModernXlAwareHeroTitleBlock(
                 } else if (enabled && (scene.navigationPresentationFrozen || (scene.selection?.isXl == true && !outgoing && fast == null))) 0f else if (fast != null) fast.alpha else if (enabled && move?.downwardExit == true && !outgoing) scene.exitMetadataAlpha
                 else if (enabled && move?.deferOrdinaryReveal == true && !outgoing) {
                     if (move.rowsSettled) 1f else 0f
-                } else if (outgoing) move?.initialMetadataAlpha ?: 0f else if (incomingOffset == null) 0f else 1f
+                } else if (outgoing) {
+                    if (move?.reversePartialReveal == true) scene.outgoingReversalAlpha
+                    else move?.initialMetadataAlpha ?: 0f
+                } else if (incomingOffset == null) 0f else 1f
                 // Outgoing metadata travels with its old row. The incoming
                 // block cannot appear until the latest vertical release has
                 // been accepted; a stale slot must not inherit its alpha.
