@@ -817,4 +817,54 @@ class ModernHomeIntegrationTest {
         assertEquals(0f to top, xlSceneMetadataMask(scene, list.layoutInfo, true, top, scene.density))
     }
 
+    private fun verifyDirectDownUpBoundaryReturn(interruptMs: Int) {
+        val rows = scenarioRows(4)
+        val keys = rows.map(::catalogRowKey)
+        mountScenario(HomeUiState(catalogRows = rows, isLoading = false, catalogsReady = true,
+            skeletonReady = true, layoutPreferencesReady = true, enrichmentReadyRowKeys = keys.toSet(),
+            xlCatalogKeys = setOf(keys[0]), landscapeCatalogKeys = setOf(keys[2]),
+            fullWidthIconRowEnabled = true, aggregateStreamingPlatformsEnabled = true,
+            showAllCatalogsOnHome = true, doubleUpPlatformShortcutEnabled = false,
+            posterLabelsEnabled = false))
+        val start = SystemClock.uptimeMillis()
+        val initialEpoch = scene.continuousInputEpoch
+        press(KeyEvent.KEYCODE_DPAD_DOWN, gapMs = 0, eventTime = start)
+        advance(interruptMs)
+        assertEquals(keys[1], scene.selection?.rowKey)
+        assertTrue("Exercise the still-active direct exit", scene.isDirectDownwardExitReturn(keys[0]))
+        press(KeyEvent.KEYCODE_DPAD_UP, gapMs = 0, eventTime = start + interruptMs)
+        var checkedPair = false
+        repeat(110) {
+            advance(16)
+            assertFalse("A single Down-Up is not a multi-row burst", scene.continuousVerticalNavigation)
+            assertEquals(initialEpoch, scene.continuousInputEpoch)
+            val info = list.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull { it.key == keys[1] }
+            val second = info.visibleItemsInfo.firstOrNull { it.key == keys[2] }
+            if (first != null && second != null) {
+                fun paintTop(item: androidx.compose.foundation.lazy.LazyListItemInfo): Float =
+                    item.offset + info.beforeContentPadding + scene.gapPx(item.key.toString()) +
+                        scene.fixedFollowerOffsetForIndex(item.index) + scene.previewReturnOffsetForIndex(item.index) +
+                        scene.continuousLandingOffsetPx(item.key.toString())
+                val bottom = paintTop(first) + first.size - scene.gapPx(keys[1])
+                val nextTop = paintTop(second)
+                assertTrue("Follower rows cannot overlap on reversal: bottom=$bottom next=$nextTop",
+                    nextTop >= bottom - 2f)
+                checkedPair = true
+            }
+        }
+        assertEquals(keys[0], scene.selection?.rowKey)
+        assertFalse(list.isScrollInProgress)
+        assertNull(scene.retainedBurstIdentity)
+        assertEquals(0, scene.gapPx(keys[1]))
+        assertNull(xlSceneMetadataMask(scene, list.layoutInfo, true,
+            scene.ordinaryTop.value * scene.density, scene.density))
+    }
+
+    @Test fun directDownUpDuringSeparationDoesNotCollapseOrOverlapFollowers() =
+        verifyDirectDownUpBoundaryReturn(528)
+
+    @Test fun directDownUpBeforeMetadataFadeDoesNotCreateCompactMask() =
+        verifyDirectDownUpBoundaryReturn(672)
+
 }
