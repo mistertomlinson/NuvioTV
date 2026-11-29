@@ -1281,10 +1281,10 @@ class XlSceneStateTest {
         scene.headroomValues[portrait.rowKey] = 253.dp
         scene.exitMetadataAlpha = 0.88f
         scene.recordMetadata(XlMetadataSnapshot(portrait.rowKey, portrait.preview), alpha = 0.88f)
-        assertTrue(scene.isReversingVisibleDownwardExit(xl.rowKey))
-        assertFalse(scene.isReversingVisibleDownwardExit("OtherXL"))
+        assertTrue(scene.isDirectDownwardExitReturn(xl.rowKey))
+        assertFalse(scene.isDirectDownwardExitReturn("OtherXL"))
         scene.noteVerticalPress(-1, 1862L, false, forceCompact = true,
-            retraceEntry = scene.isReversingVisibleDownwardExit(xl.rowKey))
+            retraceEntry = scene.isDirectDownwardExitReturn(xl.rowKey))
         scene.focus(xl, layout(), focusConfirmed = false)
         scene.noteVerticalRelease()
         assertFalse("A visible direct return must not collapse the hero gap", scene.continuousVerticalNavigation)
@@ -1307,11 +1307,12 @@ class XlSceneStateTest {
             scene.headroomValues[portrait.rowKey] = 253.dp
             scene.recordMetadata(XlMetadataSnapshot(portrait.rowKey, portrait.preview), alpha = alpha)
             assertFalse(checkNotNull(scene.transition).rowsSettled)
-            assertFalse(scene.isReversingVisibleDownwardExit(xl.rowKey))
+            assertTrue("Direct reversal cannot depend on delayed physical settlement",
+                scene.isDirectDownwardExitReturn(xl.rowKey))
             scene.compactRowRested = true
-            assertTrue(scene.isReversingVisibleDownwardExit(xl.rowKey))
+            assertTrue(scene.isDirectDownwardExitReturn(xl.rowKey))
             scene.noteVerticalPress(-1, 1732L, false, forceCompact = true,
-                retraceEntry = scene.isReversingVisibleDownwardExit(xl.rowKey))
+                retraceEntry = scene.isDirectDownwardExitReturn(xl.rowKey))
             scene.focus(xl, layout(), focusConfirmed = false)
             scene.noteVerticalRelease()
             assertFalse(scene.continuousVerticalNavigation)
@@ -1321,6 +1322,29 @@ class XlSceneStateTest {
             if (alpha == 0f) assertNull(returning.outgoingMetadata)
             else assertEquals(portrait.rowKey, returning.outgoingMetadata?.rowKey)
         }
+    }
+
+    @Test fun `direct reversal during deferred Down cancels its pending separation without collapsing`() {
+        val xl = selection("XL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val scene = XlSceneState(xl)
+        scene.noteVerticalPress(1, 1000L, false)
+        scene.armDeferredDownwardExit(xl.rowKey)
+        scene.focus(portrait, layout(), focusConfirmed = false)
+        scene.noteVerticalRelease()
+        assertTrue(scene.deferredDownwardExit)
+        assertTrue(scene.isDirectDownwardExitReturn(xl.rowKey))
+        assertFalse(scene.isDirectDownwardExitReturn("OtherXL"))
+        val epoch = scene.continuousInputEpoch
+        scene.noteVerticalPress(-1, 1180L, false, forceCompact = true,
+            retraceEntry = scene.isDirectDownwardExitReturn(xl.rowKey))
+        assertFalse(scene.deferredDownwardExit)
+        assertFalse(scene.continuousVerticalNavigation)
+        assertEquals(epoch, scene.continuousInputEpoch)
+        scene.focus(xl, layout(), focusConfirmed = false)
+        scene.resolveDeferredDownwardExit(layout(), emptyList())
+        assertEquals(xl.rowKey, scene.selection?.rowKey)
+        scene.noteVerticalRelease()
     }
 
 }
