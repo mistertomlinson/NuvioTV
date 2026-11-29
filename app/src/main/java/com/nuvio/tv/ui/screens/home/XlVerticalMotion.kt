@@ -50,6 +50,42 @@ internal fun xlCoupledSplitProgress(elapsedMs: Float, durationMs: Float): Float 
     return t * t * (3f - 2f * t)
 }
 
+/**
+ * The two legs of a coupled exit share an actual frame clock. Keep the
+ * elapsed phase, not a reconstructed spring fraction, for a direct return.
+ * This UI-thread record is allocated once per motion, not per frame.
+ */
+internal class XlCoupledExitPhase(
+    val motionId: Int,
+    val sharedDistancePx: Float,
+    val splitDistancePx: Float,
+    val sharedDurationMs: Float,
+    val splitDurationMs: Float
+) {
+    var elapsedMs = 0f
+    // Negative means the separation gate has never opened.
+    var splitElapsedMs = -1f
+
+    val rewindDurationMs: Float get() =
+        if (splitElapsedMs < 0f) minOf(elapsedMs, sharedDurationMs) else elapsedMs
+
+    fun sharedAt(rewindMs: Float): Float =
+        sharedDistancePx * xlCoupledSharedProgress((elapsedMs - rewindMs).coerceAtLeast(0f), sharedDurationMs)
+
+    fun splitAt(rewindMs: Float): Float =
+        if (splitElapsedMs <= rewindMs) 0f else
+            splitDistancePx * xlCoupledSplitProgress(splitElapsedMs - rewindMs, splitDurationMs)
+
+    fun travelAt(rewindMs: Float): Float = sharedAt(rewindMs) + splitAt(rewindMs)
+
+    fun canRetrace(scrollPx: Float): Boolean {
+        val traveled = travelAt(0f)
+        return sharedDurationMs > 0f && splitDurationMs > 0f && rewindDurationMs > 0f &&
+            traveled > 0.5f && scrollPx < 0f &&
+            abs(scrollPx + traveled) <= maxOf(4f, traveled * 0.02f)
+    }
+}
+
 internal data class XlScrollItemAnchor(val index: Int, val scrollOffset: Int)
 
 internal data class XlGapMotion(val rowKey: String, val from: Dp, val to: Dp)
@@ -66,7 +102,9 @@ internal data class XlVerticalMotion(val id: Int, val rowKey: String,
     // An interrupted compact DOWN exit reuses its measured follower gap
     // while the UP spring restores its existing paint-only offset to zero.
     val fixedReturnFollowerMeasurement: Boolean = false,
-    val coupledExit: Boolean = false)
+    val coupledExit: Boolean = false,
+    val carryWholeFollowerSuffix: Boolean = false,
+    val retraceExitPhase: XlCoupledExitPhase? = null)
 internal data class XlPreviewReturn(val id: Int, val rowKey: String, val xlKey: String, val rowIndex: Int)
 
 internal data class XlInterruptedRelocation(val id: Int, val rowKey: String, val previousJob: kotlinx.coroutines.Job?)
@@ -83,7 +121,7 @@ internal fun xlFixedOrdinarySuffixTranslationPx(
         motion?.fixedReturnFollowerMeasurement != true) return 0f
     val firstOrdinaryIndex = motion.itemAnchor?.index ?: return 0f
     return if (rowIndex >= firstOrdinaryIndex && rowIndex < motion.followerEndExclusiveIndex &&
-        (motion.coupledExit || precedingXlIndex == firstOrdinaryIndex - 1)) translationPx else 0f
+        (motion.coupledExit || motion.carryWholeFollowerSuffix || precedingXlIndex == firstOrdinaryIndex - 1)) translationPx else 0f
 }
 
 /** Share one spring clock across XL travel and the shorter incoming-row leg. */
@@ -155,7 +193,44 @@ internal fun AnimateXlVerticalMotion(scene: XlSceneState, list: LazyListState) {
                         withContext(object : MotionDurationScale {
                             override val scaleFactor = systemScale * XL_SPRING_TIME_SCALE
                         }) {
-                            if (active.coupledExit && active.fixedFollowerMeasurement && active.compact) {
+                            val retrace = active.retraceExitPhase?.takeIf {
+                                active.fixedReturnFollowerMeasurement && active.fromGap == active.toGap &&
+                                    active.landscapePrefix == null && it.canRetrace(active.scrollPx)
+                            }
+                            if (retrace != null) {
+                                // The real list and the virtual gap retrace the
+                                // same two curves. Returning before separation
+                                // simply reverses shared travel. Returning during
+                                // separation also rewinds that exact partial gap.
+                                val originalTravel = retrace.travelAt(0f)
+                                val originalSplit = retrace.splitAt(0f)
+                                val gap = checkNotNull(active.secondaryGap)
+                                val initialGapPx = gap.from.value * scene.density
+                                val measuredGapPx = scene.gapPx(gap.rowKey)
+                                var start = Long.MIN_VALUE
+                                XlNavigationTrace.event("COUPLED_RETRACE") {
+                                    "row=${active.rowKey} travel=$originalTravel gap=$initialGapPx duration=${retrace.rewindDurationMs}"
+                                }
+                                while (true) {
+                                    val now = withFrameNanos { it }
+                                    if (scene.verticalMotion !== active) throw CancellationException("XL focus changed")
+                                    if (start == Long.MIN_VALUE) start = now
+                                    val elapsed = ((now - start) / 1_000_000f).coerceAtMost(retrace.rewindDurationMs)
+                                    val finished = elapsed >= retrace.rewindDurationMs
+                                    val remainingTravel = if (finished) 0f else retrace.travelAt(elapsed)
+                                    val travel = active.scrollPx * (1f - remainingTravel / originalTravel).coerceIn(0f, 1f)
+                                    val virtualGap = if (originalSplit > 0f && !finished)
+                                        initialGapPx * (retrace.splitAt(elapsed) / originalSplit).coerceIn(0f, 1f) else 0f
+                                    scene.fixedFollowerTranslationPx = virtualGap - measuredGapPx
+                                    val consumed = scrollBy(travel - previous)
+                                    recordDelta(consumed, now)
+                                    previous = travel
+                                    XlNavigationTrace.event("COUPLED_RETRACE_STEP") {
+                                        "id=${active.id} travel=$travel consumed=$consumed virtualGapPx=$virtualGap"
+                                    }
+                                    if (finished) break
+                                }
+                            } else if (active.coupledExit && active.fixedFollowerMeasurement && active.compact) {
                                 // The outgoing XL and all of its followers share the
                                 // incoming travel. A second spring adds separation
                                 // only after the input gate has accepted a single tap.
@@ -170,6 +245,9 @@ internal fun AnimateXlVerticalMotion(scene: XlSceneState, list: LazyListState) {
                                 XlNavigationTrace.event("COUPLED_TIMING") {
                                     "row=${active.rowKey} distance=$visiblePx shared=$sharedDuration gate=$XL_EXIT_SEPARATION_DELAY_MS split=$splitDuration"
                                 }
+                                val phase = XlCoupledExitPhase(active.id, visiblePx,
+                                    (toPx - fromPx).toFloat(), sharedDuration, splitDuration)
+                                scene.coupledExitPhase = phase
                                 var start = Long.MIN_VALUE
                                 var splitStart = Long.MIN_VALUE
                                 while (true) {
@@ -190,6 +268,8 @@ internal fun AnimateXlVerticalMotion(scene: XlSceneState, list: LazyListState) {
                                     val consumed = scrollBy(travel - previous)
                                     recordDelta(consumed, now)
                                     previous = travel
+                                    phase.elapsedMs = elapsed
+                                    phase.splitElapsedMs = if (splitStart == Long.MIN_VALUE) -1f else splitElapsed
                                     if (splitStart != Long.MIN_VALUE && elapsed >= sharedDuration &&
                                         splitElapsed >= splitDuration) break
                                 }
@@ -303,6 +383,7 @@ internal fun AnimateXlVerticalMotion(scene: XlSceneState, list: LazyListState) {
                     scene.recordVerticalVelocity(0f)
                 } finally {
                     if (scene.verticalMotion === active) {
+                        if (scene.coupledExitPhase?.motionId == active.id) scene.coupledExitPhase = null
                         if (active.fixedFollowerMeasurement || active.fixedReturnFollowerMeasurement) {
                             // A non-focus cancellation bypassing the explicit
                             // handoff must materialize the EXACT painted gap.
