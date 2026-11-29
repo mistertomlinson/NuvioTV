@@ -104,6 +104,20 @@ internal fun XlBackdropDissolve(transition: Transition<ModernHeroBackdropFrame>,
         // share a crop/gradient, so retain them as one tiny opaque field rather
         // than accumulating full-screen alpha surfaces on every rapid D-pad.
         layers.removeAll { it.alpha.value <= 0f }
+        // A -> B -> A with the original opaque A still resident is a
+        // genuine reversal, not a third image over the existing blend.
+        // Keep both prepared layers and traverse B's remaining alpha.
+        if (layers.size == 2 && layers.first().frame == target &&
+            layers.first().alpha.value == 1f) {
+            val base = layers.first()
+            val departing = layers.last()
+            val reverseMs = xlReversalDurationMs(fadeDuration, departing.alpha.value, 0f)
+            XlNavigationTrace.event("BACKDROP_REVERSE") { "alpha=${departing.alpha.value} duration=$reverseMs" }
+            departing.alpha.animateTo(0f, tween(reverseMs, easing = LinearEasing))
+            layers.removeAll { it !== base }
+            latestFinished(target)
+            return@LaunchedEffect
+        }
         val retained = layers.lastOrNull()?.takeIf { it.frame == target }
         val incoming = if (retained != null) retained else {
             flattenBlurredLayers(layers.toList())?.let { composite ->
@@ -124,7 +138,9 @@ internal fun XlBackdropDissolve(transition: Transition<ModernHeroBackdropFrame>,
             repeat(XL_MIXED_BACKDROP_WARM_FRAMES) { withFrameNanos { } }
             XlNavigationTrace.event("BACKDROP_MIXED_WARM") { "image=${target.url?.hashCode()} blurred=${target.blurred} fade=$fadeDuration" }
         }
-        incoming.alpha.animateTo(1f, tween(fadeDuration, easing = LinearEasing))
+        val remainingMs = if (retained != null)
+            xlReversalDurationMs(fadeDuration, incoming.alpha.value, 1f) else fadeDuration
+        incoming.alpha.animateTo(1f, tween(remainingMs, easing = LinearEasing))
         layers.removeAll { it !== incoming }
         latestFinished(target)
     }
