@@ -1347,4 +1347,48 @@ class XlSceneStateTest {
         scene.noteVerticalRelease()
     }
 
+    @Test fun `opposite input retraces the exact preceding clearance frames on a shared clock`() {
+        val ordinary = selection("B", 2)
+        val xl = selection("XL", 1, true)
+        val scene = XlSceneState(ordinary)
+        scene.noteVerticalPress(1, 1000L, false)
+        scene.beginContinuousNavigation()
+        scene.noteVerticalRelease()
+        val plan = XlLandingPaintPlan(mapOf("A" to -538f, "XL" to -250f), 538f)
+        val positions = mutableListOf<Pair<Float, Float>>()
+        repeat(12) {
+            scene.advanceRapidLanding(ordinary, 50f, 0.016f) { plan }
+            positions.add(scene.continuousLandingOffsetPx("A") to scene.continuousLandingOffsetPx("XL"))
+        }
+        assertTrue(positions.last().first < -1f)
+        assertTrue(positions.last().first > -538f)
+        scene.noteVerticalPress(-1, 1280L, false)
+        scene.focus(xl, layout())
+        scene.noteVerticalRelease()
+        assertEquals(positions.last().first, scene.continuousLandingOffsetPx("A"), 0f)
+        assertEquals(positions.last().second, scene.continuousLandingOffsetPx("XL"), 0f)
+        for (index in positions.lastIndex - 1 downTo 0) {
+            scene.advanceRapidLanding(xl, -500f, 0.016f) { error("Distant XL must not open another gap") }
+            assertEquals(positions[index].first, scene.continuousLandingOffsetPx("A"), 0.05f)
+            assertEquals(positions[index].second, scene.continuousLandingOffsetPx("XL"), 0.05f)
+        }
+        assertEquals(0f, scene.continuousLandingOffsetPx("A"), 0.05f)
+        assertEquals(0f, scene.continuousLandingOffsetPx("XL"), 0.05f)
+        assertFalse(scene.rapidLandingMetadata)
+    }
+
+    @Test fun `direct reverse of an active metadata fade starts at the painted alpha only`() {
+        for (alpha in listOf(0f, 0.1f, 0.4f, 0.9f, 1f)) {
+            val xl = selection("XL", 0, true)
+            val portrait = selection("Portrait", 1)
+            val scene = XlSceneState(xl)
+            scene.focus(portrait, layout())
+            scene.recordMetadata(XlMetadataSnapshot(portrait.rowKey, portrait.preview), alpha = alpha)
+            scene.focus(xl, layout())
+            val move = checkNotNull(scene.transition)
+            assertEquals(alpha > 0f && alpha < 1f, move.reversePartialReveal)
+            assertEquals(alpha, scene.outgoingReversalAlpha, 0f)
+        }
+    }
+
 }
