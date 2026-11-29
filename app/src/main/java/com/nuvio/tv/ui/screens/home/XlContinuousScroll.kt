@@ -25,6 +25,17 @@ internal fun xlApproachVelocity(current: Float, desired: Float, acceleration: Fl
 internal fun xlTargetVelocity(distance: Float, speed: Float, acceleration: Float): Float =
     sign(distance) * minOf(speed, sqrt(2f * acceleration * abs(distance)))
 
+// Explicit D-pad reversals are not fling gestures: stop the abandoned
+// direction at the current position, then accelerate toward the new target.
+internal fun xlRetargetVelocity(velocity: Float, direction: Int): Float =
+    if (direction != 0 && velocity * direction < 0f) 0f else velocity
+
+// A reversed linear fade traverses only the fraction already painted.
+// A tiny nonzero remainder still gets at least one animation interval.
+internal fun xlReversalDurationMs(fullMs: Int, current: Float, target: Float): Int =
+    if (fullMs <= 0 || current == target) 0 else
+        (fullMs * abs(target - current).coerceIn(0f, 1f)).toInt().coerceAtLeast(1)
+
 /**
  * No animateScrollToItem on a retarget: that API can teleport across uncomposed
  * rows and restarts the animation velocity. This owner moves only by bounded
@@ -50,10 +61,18 @@ internal class XlContinuousScroll(
     private var velocity = 0f
     private var generation = 0
 
-    fun retarget(selection: XlSceneSelection, inheritedVelocity: Float = 0f) {
+    fun retarget(selection: XlSceneSelection, inheritedVelocity: Float = 0f, direction: Int = 0) {
+        if (direction != 0 && job?.isActive == true) {
+            val redirected = xlRetargetVelocity(velocity, direction)
+            if (redirected != velocity) {
+                velocity = redirected
+                onVelocity(velocity)
+                XlNavigationTrace.event("REVERSAL_VELOCITY") { "target=${selection.rowKey} direction=$direction" }
+            }
+        }
         target = selection
         heldSign = 0
-        start(inheritedVelocity)
+        start(xlRetargetVelocity(inheritedVelocity, direction))
     }
 
     fun hold(sign: Int, inheritedVelocity: Float = 0f) {
@@ -104,8 +123,8 @@ internal class XlContinuousScroll(
                         val next = xlApproachVelocity(velocity, desired, acceleration, dt)
                         var delta = (velocity + next) * 0.5f * dt
                         // Prevent overshoot without teleporting to a target
-                        // that isn't yet composed. Direction changes first
-                        // brake the inherited velocity, then reverse.
+                        // that isn't yet composed. Explicit opposite D-pad
+                        // input has already stopped abandoned momentum.
                         if (remaining.isFinite() && sign(delta) == sign(remaining) && abs(delta) > abs(remaining))
                             delta = remaining
                         if (heldSign > 0 && delta > 0f) delta = minOf(delta, remaining)
