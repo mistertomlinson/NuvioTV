@@ -867,4 +867,19 @@ class ModernHomeIntegrationTest {
     @Test fun directDownUpBeforeMetadataFadeDoesNotCreateCompactMask() =
         verifyDirectDownUpBoundaryReturn(672)
 
+    @Test fun directDownUpEarlySharedMotionRetracesWithoutOverlap() =
+        verifyDirectDownUpBoundaryReturn(80)
+
+    @Test fun directDownUpMidSharedMotionRetracesWithoutOverlap() =
+        verifyDirectDownUpBoundaryReturn(160)
+
+    @Test fun directDownUpAroundSeparationGateRetracesWithoutOverlap() =
+        verifyDirectDownUpBoundaryReturn(320)
+
+    @Test fun directDownUpDuringSharedAndSplitOverlapRetracesWithoutOverlap() =
+        verifyDirectDownUpBoundaryReturn(400)
+
+    @Test fun directDownUpLateSplitRetracesWithoutOverlap() =
+        verifyDirectDownUpBoundaryReturn(600)
+
 }
