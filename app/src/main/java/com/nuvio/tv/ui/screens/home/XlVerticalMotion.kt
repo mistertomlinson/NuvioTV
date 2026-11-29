@@ -70,7 +70,7 @@ internal class XlCoupledExitPhase(
         if (splitElapsedMs < 0f) minOf(elapsedMs, sharedDurationMs) else elapsedMs
 
     fun sharedAt(rewindMs: Float): Float =
-        sharedDistancePx * xlCoupledSharedProgress((elapsedMs - rewindMs).coerceAtLeast(0f), sharedDurationMs)
+        sharedDistancePx * xlCoupledSharedProgress((rewindDurationMs - rewindMs).coerceAtLeast(0f), sharedDurationMs)
 
     fun splitAt(rewindMs: Float): Float =
         if (splitElapsedMs <= rewindMs) 0f else
