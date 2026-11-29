@@ -755,6 +755,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         rapidVerticalStreak = if (close) rapidVerticalStreak + 1 else 1
         // Both rapid reversals and same-direction taps use one compact owner.
         val rapid = close
+        retraceLandingOnNextTarget = lastVerticalPressSign != 0 && lastVerticalPressSign != sign
         lastVerticalPressTime = eventTime
         lastVerticalPressSign = sign
         if (!ordinaryOnly && !retraceEntry && !preserveHeldBoundary &&
@@ -831,6 +832,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     private var rapidLandingRowKey: String? = null
     private var rapidLandingItemKey: String? = null
     private var rapidLandingBlendSeconds = 0f
+    private var rapidLandingBlendDirection = 1
+    private var retraceLandingOnNextTarget = false
     private var rapidLandingMaskProgress by mutableFloatStateOf(0f)
     var rapidLandingReady = false
         private set
@@ -844,7 +847,21 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         return from + (to - from) * continuousLandingProgress
     }
 
-    private fun retargetLandingPaint(offsets: Map<String, Float>) {
+    private fun retargetLandingPaint(offsets: Map<String, Float>, retrace: Boolean = false) {
+        // An exact endpoint reversal reuses the original easing and clock.
+        // All rows retrace their shared path, not a fresh 240ms animation
+        // from each intermediate displacement. A different destination
+        // still uses a single snapshot of every current painted offset.
+        if ((retrace || rapidLandingBlendDirection < 0) && continuousLandingProgress < 1f) {
+            if (offsets == continuousLandingStartOffsets && rapidLandingBlendSeconds > 0f) {
+                rapidLandingBlendDirection = -1
+                return
+            }
+            if (offsets == continuousLandingOffsets && rapidLandingBlendSeconds < 0.24f) {
+                rapidLandingBlendDirection = 1
+                return
+            }
+        }
         // Capture exactly the currently painted position, not a stale target.
         val start = (continuousLandingOffsets.keys + continuousLandingStartOffsets.keys)
             .associateWith { continuousLandingOffsetPx(it) }.filterValues { it != 0f }
@@ -854,12 +871,24 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             continuousLandingProgress = 0f
         }
         rapidLandingBlendSeconds = 0f
+        rapidLandingBlendDirection = 1
     }
 
     private fun advanceLandingPaint(dt: Float) {
-        rapidLandingBlendSeconds = (rapidLandingBlendSeconds + dt).coerceAtMost(0.24f)
+        rapidLandingBlendSeconds =
+            (rapidLandingBlendSeconds + dt * rapidLandingBlendDirection).coerceIn(0f, 0.24f)
         val t = rapidLandingBlendSeconds / 0.24f
-        continuousLandingProgress = t * t * (3f - 2f * t)
+        if (rapidLandingBlendDirection < 0 && t <= 0f) {
+            // Normalize the completed track to its reversed destination.
+            // Landing readiness checks use progress == 1 for either direction.
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                continuousLandingOffsets = continuousLandingStartOffsets
+                continuousLandingStartOffsets = emptyMap()
+                continuousLandingProgress = 1f
+            }
+            rapidLandingBlendDirection = 1
+            rapidLandingBlendSeconds = 0.24f
+        } else continuousLandingProgress = t * t * (3f - 2f * t)
     }
 
     private fun resetRapidLandingIntent() {
@@ -880,9 +909,12 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         continuousLandingOffsets = emptyMap()
         continuousLandingProgress = 0f
         rapidLandingBlendSeconds = 0f
+        rapidLandingBlendDirection = 1
     }
 
     fun clearContinuousLandingPaint() {
+        rapidLandingBlendSeconds = 0f
+        rapidLandingBlendDirection = 1
         continuousLandingProgress = 0f
         continuousLandingStartOffsets = emptyMap()
         continuousLandingOffsets = emptyMap()
@@ -895,9 +927,10 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         advanceCancelledClearanceHero(dt)
         if (rapidLandingPlan != null || rapidLandingRowKey != null) {
             resetRapidLandingIntent()
-            retargetLandingPaint(emptyMap())
+            retargetLandingPaint(emptyMap(), retrace = retraceLandingOnNextTarget)
+            retraceLandingOnNextTarget = false
         }
-        if (continuousLandingStartOffsets.isNotEmpty()) {
+        if (continuousLandingStartOffsets.isNotEmpty() || rapidLandingBlendDirection < 0) {
             advanceLandingPaint(dt)
             if (continuousLandingProgress >= 1f) clearContinuousLandingPaint()
         }
@@ -931,7 +964,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             rapidLandingMetadata = false
             rapidLandingMetadataAlpha = 0f
             rapidLandingMaskProgress = 0f
-            retargetLandingPaint(emptyMap())
+            retargetLandingPaint(emptyMap(), retrace = retraceLandingOnNextTarget)
+            retraceLandingOnNextTarget = false
         }
         if (verticalKeyHeld) rapidLandingReleasedSeconds = 0f
         else {
