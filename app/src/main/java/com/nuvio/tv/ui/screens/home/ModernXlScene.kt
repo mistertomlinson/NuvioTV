@@ -705,25 +705,24 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             selection?.rowKey == move.to.rowKey && destinationKey == move.from.rowKey
     }
 
-    // A late return to the same XL, after the ordinary row has landed but
-    // while its hero is still fading in, already has a real measured hero
-    // gap. Compact takeover would remove that gap and push the retained
-    // mask/metadata down across the ordinary posters to avoid the XL.
-    fun isReversingVisibleDownwardExit(destinationKey: String?): Boolean {
+    // A fresh Up that returns to the XL which owns this Down exit is
+    // a reversal of that boundary, not a new compact multi-row burst.
+    // Keep this true throughout the exit, independent of delayed settlement,
+    // metadata alpha and whether a focus draw has been published yet.
+    fun isDirectDownwardExitReturn(destinationKey: String?): Boolean {
         val move = transition ?: return false
         return !continuousVerticalNavigation && fastReturn == null &&
-            // The physical coupled spring sets compactRowRested before
-            // the debounced transition observer publishes rowsSettled.
-            // The reveal and its real mask can already be active then.
-            move.downwardExit && (compactRowRested || move.rowsSettled) && verticalMotion == null &&
-            selection?.rowKey == move.to.rowKey && destinationKey == move.from.rowKey &&
-            gapPx(move.to.rowKey) > 0 &&
-            (paintedAlpha <= 0f || (paintedMetadata?.rowKey == move.to.rowKey && paintedAlpha < 1f))
+            move.downwardExit && selection?.rowKey == move.to.rowKey &&
+            destinationKey == move.from.rowKey
     }
 
     fun noteVerticalPress(sign: Int, eventTime: Long, repeated: Boolean, ordinaryOnly: Boolean = false,
         forceCompact: Boolean = false, retraceEntry: Boolean = false,
         preserveHeldBoundary: Boolean = false) {
+        // Cancel the pending separation decision before a direct reversal.
+        // A scheduled Down exit must never retarget focus after the Up.
+        if (sign < 0 && retraceEntry && transition?.downwardExit == true)
+            cancelDeferredDownwardExit()
         val hiddenExit = !ordinaryOnly && sign > 0 && hasUnrevealedDownwardExit()
         val alreadyRevealed = rapidLandingMetadataAlpha > 0f || ordinaryVerticalHold != null
         verticalKeyHeld = true
