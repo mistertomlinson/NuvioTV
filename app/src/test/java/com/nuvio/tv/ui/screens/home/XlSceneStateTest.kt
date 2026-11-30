@@ -1391,4 +1391,63 @@ class XlSceneStateTest {
         }
     }
 
+    @Test fun `clearance only hero interrupted into XL never acquires a mask in either direction`() {
+        for (direction in listOf(-1, 1)) {
+            val ordinary = selection("Ordinary", 2)
+            val xl = selection("XL", 2 + direction, true)
+            val scene = XlSceneState(ordinary)
+            scene.beginContinuousNavigation()
+            val plan = XlLandingPaintPlan(mapOf("Before" to -72f), 72f)
+            repeat(60) {
+                if (scene.rapidLandingMetadataAlpha < 0.5f)
+                    scene.advanceRapidLanding(ordinary, 0f, 0.016f) { plan }
+            }
+            val alpha = scene.rapidLandingMetadataAlpha
+            assertTrue(alpha > 0f && alpha < 1f)
+            assertNull(scene.continuousPresentationMask(260f))
+            assertTrue(scene.interruptTentativeLandingPresentation())
+            scene.noteVerticalPress(direction, 1000L, false)
+            scene.focus(xl, layout())
+            scene.noteVerticalRelease()
+            assertEquals(alpha, scene.retainedPresentationForLayout(null)!!.alpha, 0f)
+            repeat(12) {
+                scene.advanceRapidLanding(xl, direction * 500f, 0.016f) { error("Distant XL") }
+                assertNull(scene.continuousPresentationMask(260f, layout()))
+            }
+            assertNull(scene.retainedBurstIdentity)
+        }
+    }
+
+    @Test fun `interrupted mask entrance retracts in screen space before any hero was visible`() {
+        val landscape = selection("Landscape", 2)
+        val portrait = selection("Portrait", 1)
+        val scene = XlSceneState(landscape)
+        scene.beginContinuousNavigation()
+        val plan = XlLandingPaintPlan(emptyMap(), 0f)
+        repeat(28) { scene.advanceRapidLanding(landscape, 80f, 0.016f) { plan } }
+        repeat(3) { scene.advanceRapidLanding(landscape, 0f, 0.016f) { plan } }
+        val initial = checkNotNull(scene.continuousPresentationMask(260f))
+        assertTrue(initial.second > 0f && initial.second < 260f)
+        assertFalse(scene.rapidLandingMetadata)
+        assertTrue(scene.interruptTentativeLandingPresentation())
+        scene.noteVerticalPress(-1, 1000L, false)
+        scene.focus(portrait, layout())
+        scene.noteVerticalRelease()
+        assertEquals(initial, scene.continuousPresentationMask(260f))
+        var last = initial.second
+        repeat(10) {
+            scene.advanceBurstOutgoingMask(-35f)
+            scene.advanceRapidLanding(portrait, -500f, 0.016f) { error("Distant portrait") }
+            val mask = scene.continuousPresentationMask(260f)
+            if (mask != null) {
+                assertEquals(0f, mask.first, 0f)
+                assertTrue(mask.second < last)
+            }
+            last = mask?.second ?: 0f
+            assertNull(scene.retainedBurstPresentation)
+        }
+        assertNull(scene.continuousPresentationMask(260f))
+        assertFalse(scene.rapidLandingMetadata)
+    }
+
 }
