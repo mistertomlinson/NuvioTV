@@ -571,23 +571,31 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         continuedHeroStart = 0f
         continuedHeroSeconds = 0f
     }
-    // A clearance-only landing has no real poster mask. If Up interrupts
-    // its partial reveal, cancel that tentative hero in place instead of
-    // inventing a travelling ordinary mask over the incoming portrait.
+    // A clearance-only landing has no real poster mask. Any interruption
+    // of that tentative reveal cancels the hero in place. A mask whose
+    // reveal has started but whose hero has not appeared is likewise
+    // tentative: rewind its actual screen-space height, not its position.
     private var cancelledClearanceHero by mutableStateOf<XlRetainedPresentation?>(null)
     private var cancelledClearanceAlpha by mutableFloatStateOf(0f)
+    private var retractingMaskProgress by mutableFloatStateOf(0f)
     private fun clearCancelledClearanceHero() {
         cancelledClearanceHero = null
         cancelledClearanceAlpha = 0f
+        retractingMaskProgress = 0f
     }
-    fun cancelPartialClearanceRevealOnUp(): Boolean {
-        if (cancelledClearanceHero != null) return true
+    fun interruptTentativeLandingPresentation(): Boolean {
+        if (cancelledClearanceHero != null || retractingMaskProgress > 0f) return true
         val selected = selection ?: return false
-        val alpha = rapidLandingMetadataAlpha
+        val plan = rapidLandingPlan ?: return false
         if (!continuousVerticalNavigation || !continuousGapsCollapsed || selected.isXl ||
-            !rapidLandingMetadata || alpha <= 0f || alpha >= 1f ||
-            (rapidLandingPlan?.virtualClearancePx ?: 0f) <= 0f ||
-            retainedBurstIdentity != null) return false
+            retainedBurstIdentity != null || rapidLandingEpoch != continuousInputEpoch) return false
+        val alpha = rapidLandingMetadataAlpha
+        if (plan.virtualClearancePx == 0f && alpha <= 0f && rapidLandingMaskProgress > 0f) {
+            retractingMaskProgress = rapidLandingMaskProgress
+            XlNavigationTrace.event("RETRACT_TENTATIVE_MASK") { "row=${selected.rowKey} progress=$retractingMaskProgress" }
+            return true
+        }
+        if (!rapidLandingMetadata || alpha <= 0f || plan.virtualClearancePx <= 0f) return false
         val frame = XlRetainedPresentation(XlMetadataSnapshot(selected.rowKey, selected.preview),
             metadataEpoch, 0f, alpha, 0f, 0f to 0f, selected.rowIndex)
         cancelledClearanceAlpha = alpha
@@ -598,7 +606,13 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         return true
     }
 
+    // Retained for the existing direct state regression.
+    fun cancelPartialClearanceRevealOnUp(): Boolean = interruptTentativeLandingPresentation()
+
     private fun advanceCancelledClearanceHero(dt: Float) {
+        // Same rate as the normal 120ms mask entrance; a partial reveal
+        // therefore takes only its elapsed fraction of that time to retract.
+        retractingMaskProgress = (retractingMaskProgress - dt / 0.12f).coerceAtLeast(0f)
         val frame = cancelledClearanceHero ?: return
         cancelledClearanceAlpha = (cancelledClearanceAlpha - frame.alpha * dt / 0.10f).coerceAtLeast(0f)
         if (cancelledClearanceAlpha <= 0f) clearCancelledClearanceHero()
@@ -616,7 +630,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             clearCancelledClearanceHero()
             return
         }
-        if (cancelledClearanceHero != null) return
+        if (cancelledClearanceHero != null || retractingMaskProgress > 0f) return
         if (mask.first >= mask.second || mask.second <= 0f ||
             mask.first >= screenHeight.value * density) return
         if (returningBurstToOrigin) {
@@ -679,6 +693,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     }
 
     fun continuousPresentationMask(ordinaryTopPx: Float, layout: LazyListLayoutInfo? = null): Pair<Float, Float>? {
+        if (retractingMaskProgress > 0f) return 0f to (ordinaryTopPx * retractingMaskProgress)
         if (cancelledClearanceHero != null) return null
         if (retainedBurstIdentity != null) return retainedPresentationForLayout(layout)?.mask
         val plan = rapidLandingPlan ?: return null
@@ -1010,7 +1025,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         // A new input invalidates the plan immediately. While a burst is
         // still possible only rows move: no intermediate metadata appears.
         val prepared = rapidLandingPlan != null && continuousLandingProgress >= 1f &&
-            retainedBurstPresentation == null
+            retainedBurstPresentation == null && cancelledClearanceHero == null && retractingMaskProgress <= 0f
         val aligned = kotlin.math.abs(remaining) <= 1f
         if (accepted && prepared && aligned && !target.isXl && returningBurstToOrigin) {
             rapidLandingMaskProgress = 1f
