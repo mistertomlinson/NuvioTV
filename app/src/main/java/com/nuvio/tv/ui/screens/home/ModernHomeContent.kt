@@ -5143,16 +5143,17 @@ private fun EnhancedModernHomeRowsListBoundary(
         verticalRowListState.requestScrollToItem(anchor.first, anchor.second)
     }
 
-    fun captureRapidPresentation(cancelPartialClearanceReveal: Boolean = false) {
+    fun captureRapidPresentation() {
         val scene = currentXlScene
-        if (cancelPartialClearanceReveal && scene.cancelPartialClearanceRevealOnUp()) return
+        if (scene.interruptTentativeLandingPresentation()) return
         // A not-yet-revealed downward destination has no outgoing hero
         // to carry. Its reserved ordinary band must not mask an exiting row.
         if (scene.hasUnrevealedDownwardExit()) return
         val top = scene.ordinaryTop.value * scene.density
         val layout = verticalRowListState.layoutInfo
+        // Capture only an existing edge mask. A clearance-only hero must
+        // never acquire a synthetic full-height mask when the key changes.
         val mask = xlSceneMetadataMask(scene, layout, true, top, scene.density)
-            ?: if (scene.rapidLandingMetadata && scene.rapidLandingMetadataAlpha > 0f) 0f to top else null
         if (mask != null) scene.captureBurstOutgoingMask(mask, layout)
     }
 
@@ -6318,8 +6319,7 @@ private fun EnhancedModernHomeRowsListBoundary(
                         currentXlScene.willCollapseOnVerticalPress(native.eventTime, native.repeatCount > 0, forceCompact)
                     val anchor = if (collapsing) compactScrollAnchor() else null
                     if (!ordinaryOnly && (collapsing || currentXlScene.continuousVerticalNavigation))
-                        captureRapidPresentation(cancelPartialClearanceReveal = isUp &&
-                            sourceRow?.isXl == false && nextRow?.isXl == false)
+                        captureRapidPresentation()
                     currentXlScene.noteVerticalPress(if (isUp) -1 else 1, native.eventTime,
                         native.repeatCount > 0, ordinaryOnly = ordinaryOnly, forceCompact = forceCompact,
                         retraceEntry = retraceEntry, preserveHeldBoundary = preserveHeldBoundary)
