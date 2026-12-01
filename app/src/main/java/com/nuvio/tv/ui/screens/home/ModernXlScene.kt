@@ -1422,6 +1422,10 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         stationaryMetadata = if (target.isXl) null else XlMetadataSnapshot(target.rowKey, target.preview)
         navigationFrozenBackdrop = null
         pendingFastReturnXlBackdropKey = target.rowKey.takeIf { target.isXl }
+        // A settled ordinary Double-Up landing uses the same committed
+        // reveal as a rapid ordinary landing, including its 400ms sharp
+        // crossfade. Do not publish an owned image with a zero-duration swap.
+        if (!target.isXl) pendingContinuousBackdrop = target.rowKey to target.itemKey
     }
 
     fun cancelFastReturn() {
@@ -2238,7 +2242,14 @@ internal fun rememberXlBackdropPresentation(
                 else withTimeoutOrNull(2_000L) { snapshotFlow { state.ready() }.first { it } }
             }
             state.animateCommittedTint(tintScope, fade, dark)
-            withTimeoutOrNull(2_000L) { snapshotFlow { state.transitionFinished() }.first { it } }
+            if (dark || state.directExit) {
+                withTimeoutOrNull(2_000L) { snapshotFlow { state.transitionFinished() }.first { it } }
+            } else if (state.continuousReveal) {
+                // The normal renderer does not emit XL dissolve completion.
+                // Keep its duration until the final ordinary resolver owns
+                // the same image; a platform focus handoff must not reset it.
+                snapshotFlow { latestResolved == target.preview }.first { it }
+            }
             if (boundaryId != null) {
                 snapshotFlow { scene.transition?.let { it.id != boundaryId || it.rowsSettled } ?: true }.first { it }
                 if (boundary?.downwardExit == true) snapshotFlow {
@@ -2256,6 +2267,26 @@ internal fun rememberXlBackdropPresentation(
                 if (!dark && latestResolved == target.preview) state.owned = false
             }
             return@LaunchedEffect
+        }
+        // Physical motion can outlive the XL transition object (an
+        // ordinary focus handoff may clear it while the list still travels).
+        // Gate new vertical image admissions even in that case, and use
+        // the ordinary resolver's idle signal rather than metadata geometry
+        // alone. A completed fast return uses this gate too.
+        val pendingLanding = scene.hasContinuousBackdropReveal(target)
+        if (enabled && (pendingLanding || (!carouselFocused &&
+                (boundaryId != null || exitingXl)))) {
+            if (!state.owned) state.preview = boundary?.outgoingBackdrop ?: state.preview ?: latestResolved
+            state.owned = true
+            repeat(2) { withFrameNanos { } }
+            snapshotFlow {
+                latestVerticalScrollIdle?.invoke()?.let { idle ->
+                    idle && scene.verticalMotion == null && scene.previewReturn == null &&
+                        scene.headroomMoving.values.none { it }
+                } ?: (scene.transition?.let { it.id != boundaryId || it.rowsSettled } ?: true)
+            }.first { it }
+            if (scene.selection?.let { it.rowKey != target.rowKey || it.itemKey != target.itemKey } != false ||
+                scene.backdropPresentationFrozen) return@LaunchedEffect
         }
         // A genuinely different target may cancel the previous tint.
         // The frozen branch above never does.
@@ -2325,24 +2356,6 @@ internal fun rememberXlBackdropPresentation(
             }
             if (!dark && latestResolved == target.preview) state.owned = false
             return@LaunchedEffect
-        }
-        // Match ordinary vertical hero timing: release on physical scroll
-        // idle, including the XL-only separation/preview motion. Do not
-        // add the transition observer's extra 80ms debounce in production.
-        if (boundaryId != null && !carouselFocused) {
-            if (!state.owned) state.preview = boundary?.outgoingBackdrop ?: state.preview ?: latestResolved
-            state.owned = true
-            repeat(2) { withFrameNanos { } }
-            snapshotFlow {
-                scene.transition?.let { move ->
-                    move.id != boundaryId ||
-                        (latestVerticalScrollIdle?.invoke()?.let { idle ->
-                            idle && scene.verticalMotion == null && scene.previewReturn == null &&
-                                scene.headroomMoving.values.none { it }
-                        } ?: move.rowsSettled)
-                } ?: true
-            }.first { it }
-            if (scene.selection?.rowKey != target.rowKey || scene.navigationPresentationFrozen) return@LaunchedEffect
         }
         if (skippedSharpBoundary && boundaryId != null) {
             // The selected row was XL, but its background never committed.
