@@ -12,6 +12,8 @@ import kotlin.math.sqrt
 
 internal const val XL_BURST_SPEED_DP_PER_SEC = 1200f
 internal const val XL_BURST_ACCEL_DP_PER_SEC2 = 6000f
+// Only the ordinary-to-XL Down takeover gets the faster entrance profile.
+internal fun xlBurstEntrySpeedScale(fastDownEntry: Boolean): Float = if (fastDownEntry) 1.5f else 1f
 
 // A remote item, an unmeasured item or a logical list boundary is not an
 // aligned anchor. Only a measured physical distance can complete a landing.
@@ -96,10 +98,14 @@ internal class XlContinuousScroll(
     private var job: Job? = null
     private var target: XlSceneSelection? = null
     private var heldSign = 0
+    private var fastDownEntry = false
     private var velocity = 0f
     private var generation = 0
 
-    fun retarget(selection: XlSceneSelection, inheritedVelocity: Float = 0f, direction: Int = 0) {
+    fun retarget(selection: XlSceneSelection, inheritedVelocity: Float = 0f, direction: Int = 0,
+        ordinaryDownHandoff: Boolean = false) {
+        fastDownEntry = if (ordinaryDownHandoff && direction > 0 && selection.isXl) true
+            else fastDownEntry && target?.rowKey == selection.rowKey && selection.isXl && direction >= 0
         if (direction != 0 && job?.isActive == true) {
             val redirected = xlRetargetVelocity(velocity, direction)
             if (redirected != velocity) {
@@ -114,6 +120,7 @@ internal class XlContinuousScroll(
     }
 
     fun hold(sign: Int, inheritedVelocity: Float = 0f) {
+        fastDownEntry = false
         heldSign = sign
         target = null
         start(inheritedVelocity)
@@ -125,13 +132,14 @@ internal class XlContinuousScroll(
         job = null
         target = null
         heldSign = 0
+        fastDownEntry = false
         velocity = 0f
         onVelocity(0f)
     }
 
     private fun start(inheritedVelocity: Float) {
         if (job?.isActive == true) return
-        val speed = XL_BURST_SPEED_DP_PER_SEC * density()
+        val speed = XL_BURST_SPEED_DP_PER_SEC * density() * xlBurstEntrySpeedScale(fastDownEntry)
         velocity = inheritedVelocity.coerceIn(-speed, speed)
         val owner = ++generation
         job = scope.launch {
@@ -145,8 +153,9 @@ internal class XlContinuousScroll(
                         val dt = ((now - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.024f)
                         lastFrame = now
                         if (dt <= 0f) continue
-                        val speedNow = XL_BURST_SPEED_DP_PER_SEC * density()
-                        val acceleration = XL_BURST_ACCEL_DP_PER_SEC2 * density()
+                        val entryScale = xlBurstEntrySpeedScale(fastDownEntry)
+                        val speedNow = XL_BURST_SPEED_DP_PER_SEC * density() * entryScale
+                        val acceleration = XL_BURST_ACCEL_DP_PER_SEC2 * density() * entryScale
                         val selected = target
                         val distance = if (heldSign == 0) selected?.let(distanceTo)
                             else if (heldSign > 0) forwardRemaining() else Float.NEGATIVE_INFINITY
@@ -182,7 +191,7 @@ internal class XlContinuousScroll(
                         val hitLimit = abs(delta) > 1f && abs(consumed) < 0.5f
                         velocity = if (hitLimit || abs(remaining - delta) <= 0.5f) 0f else next
                         onVelocity(velocity)
-                        XlNavigationTrace.event("CONTINUOUS_STEP") { "target=${selected?.rowKey} held=$heldSign remaining=$remaining delta=$delta consumed=$consumed velocity=$velocity" }
+                        XlNavigationTrace.event("CONTINUOUS_STEP") { "target=${selected?.rowKey} held=$heldSign remaining=$remaining delta=$delta consumed=$consumed velocity=$velocity entryScale=$entryScale" }
                         if (heldSign == 0 && selected != null) {
                             val after = remaining - consumed
                             val keep = onTargetFrame(selected, after, dt)
