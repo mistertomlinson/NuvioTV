@@ -1739,4 +1739,24 @@ class ModernXlSceneTransitionTest {
         assertEquals(1f, backdrop.gradientAlpha.value, 0.001f)
     }
 
+    @Test fun reversingBeforeXlBackdropAdmissionKeepsTheSharpRendererAndGradient() {
+        content(start = 3)
+        val initial = backdrop.preview
+        val token = backdrop.token
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        advance(80)
+        assertFalse(backdrop.blurred)
+        assertEquals(token, backdrop.token)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        repeat(70) {
+            advance(16)
+            assertFalse("The skipped XL image cannot require a blur exit", backdrop.directExit)
+            assertFalse(backdrop.blurred)
+            assertEquals(1f, backdrop.gradientAlpha.value, 0.001f)
+        }
+        settle()
+        assertEquals(initial, backdrop.preview)
+        assertEquals(token, backdrop.token)
+    }
+
 }
