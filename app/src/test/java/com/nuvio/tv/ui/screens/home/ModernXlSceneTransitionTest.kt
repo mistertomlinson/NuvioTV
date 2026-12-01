@@ -781,12 +781,12 @@ class ModernXlSceneTransitionTest {
             }
             previous = dim
         }
-        assertEquals(XL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
+        assertEquals(XL_VERTICAL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
         assertTrue("Prepared backdrop must start revealing within 192ms: first=$firstMovingFrame",
             firstMovingFrame in 1..12)
-        assertTrue("Exit must show a sustained fade, not a snap: middle=$middleFrames", middleFrames >= 12)
-        assertTrue("The 300ms dissolve must finish in 250-352ms after motion begins: first=$firstMovingFrame end=$finishedFrame",
-            finishedFrame >= 0 && (finishedFrame - firstMovingFrame) * 16 in 250..352)
+        assertTrue("Exit must show a sustained fade, not a snap: middle=$middleFrames", middleFrames >= 8)
+        assertTrue("The 220ms dissolve must finish in 170-272ms after motion begins: first=$firstMovingFrame end=$finishedFrame",
+            finishedFrame >= 0 && (finishedFrame - firstMovingFrame) * 16 in 170..272)
         settle()
         assertEquals(0f, backdrop.dim.value, 0.001f)
     }
@@ -1132,7 +1132,7 @@ class ModernXlSceneTransitionTest {
         assertEquals("Backdrop XL", backdrop.preview?.backdrop)
         assertTrue(backdrop.revealing)
         assertTrue(backdrop.directEntry)
-        assertEquals(XL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
+        assertEquals(XL_VERTICAL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
         assertFalse(checkNotNull(scene.transition).rowsSettled)
         repeat(16) {
             assertTrue("Downward entry must never fade through black", backdrop.dim.value <= XL_BACKDROP_DIM_ALPHA + 0.001f)
@@ -1577,7 +1577,7 @@ class ModernXlSceneTransitionTest {
         }
         advance(96)
         assertTrue(backdrop.blurred)
-        assertEquals(XL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
+        assertEquals(XL_VERTICAL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
         assertEquals("XL", backdrop.preview?.title)
         assertEquals(0f, backdrop.dim.value, 0.001f)
         frameReady.value = true
@@ -1652,7 +1652,7 @@ class ModernXlSceneTransitionTest {
         assertFalse(scene.backdropPresentationFrozen)
         assertFalse(backdrop.blurred)
         assertEquals(token + 1, backdrop.token)
-        assertEquals(XL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
+        assertEquals(XL_VERTICAL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
         advance(400)
         assertEquals(0f, backdrop.dim.value, 0.001f)
     }
