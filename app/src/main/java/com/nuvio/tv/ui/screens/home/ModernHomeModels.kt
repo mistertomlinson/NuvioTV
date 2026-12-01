@@ -69,6 +69,15 @@ internal val MODERN_LANDSCAPE_LOGO_GRADIENT = Brush.verticalGradient(
         1.0f to Color.Black.copy(alpha = 0.75f)
     )
 )
+// The featured XL logo uses the same treatment across a taller card.
+// Extend the feather upward so its white lettering has useful contrast.
+internal val MODERN_XL_LOGO_GRADIENT = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0.0f to Color.Transparent,
+        0.35f to Color.Transparent,
+        1.0f to Color.Black.copy(alpha = 0.75f)
+    )
+)
 
 @Immutable
 internal data class HeroPreview(
