@@ -1759,4 +1759,48 @@ class ModernXlSceneTransitionTest {
         assertEquals(token, backdrop.token)
     }
 
+    @Test fun interruptedMixedLandingKeepsItsGradientRendererUntilTheNextBlurIsReady() {
+        content(start = 2)
+        val xl = checkNotNull(rows[2].sceneSelection(0, 2))
+        val ordinary = checkNotNull(rows[1].sceneSelection(0, 1))
+        frameReady.value = false
+        compose.runOnIdle {
+            scene.beginContinuousNavigation()
+            scene.focus(ordinary, list.layoutInfo, rows = rows)
+            scene.prepareContinuousLanding(rows)
+            scene.finishContinuousNavigation()
+            resolved.value = ordinary.preview
+        }
+        advance(96)
+        assertFalse(backdrop.blurred)
+        assertTrue(backdrop.directExit)
+        assertEquals(0f, backdrop.gradientAlpha.value, 0.001f)
+        val exitToken = backdrop.token
+        // Interrupt after the sharp image is admitted, but before it can
+        // complete its dissolve. The next XL artwork is not prepared.
+        compose.runOnIdle {
+            scene.artwork.renderers[xl.rowKey] = true
+            scene.focus(xl, list.layoutInfo, rows = rows)
+            resolved.value = xl.preview
+        }
+        repeat(24) {
+            advance(16)
+            assertEquals(exitToken, backdrop.token)
+            assertFalse(backdrop.blurred)
+            assertTrue("An interrupted exit must keep its shaded composite renderer",
+                backdrop.directExit)
+            assertEquals(0f, backdrop.gradientAlpha.value, 0.001f)
+        }
+        compose.runOnIdle {
+            scene.artwork.frame = XlArtworkFrame(xl.rowKey, xl.itemKey, xl.preview.backdrop)
+            scene.transition?.let { scene.rowsSettled(it.id) }
+        }
+        frameReady.value = true
+        advance(96)
+        assertTrue(backdrop.blurred)
+        assertFalse(backdrop.directExit)
+        advance(480)
+        assertEquals(XL_BACKDROP_DIM_ALPHA, backdrop.dim.value, 0.001f)
+    }
+
 }
