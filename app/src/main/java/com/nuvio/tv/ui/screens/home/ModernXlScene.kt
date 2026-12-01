@@ -725,6 +725,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     // An immediate return to the ordinary row must restore that intent,
     // rather than inventing a new edge fade over the preceding portrait.
     private var suspendedHiddenExitReturn: Pair<String, String>? = null
+    private var suspendHiddenExitOnOrdinaryUp = false
 
     fun isInterruptedXlEntryReturn(destinationKey: String?): Boolean {
         val move = transition ?: return false
@@ -791,6 +792,11 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             (forceCompact || repeated || rapid || continuousVerticalNavigation))
             beginContinuousNavigation()
         if (ordinaryOnly || alreadyRevealed) suspendedHiddenExitReturn = null
+        // A short Up reversal may abandon the tentative downward landing
+        // without ever revealing its hero. Save the source before clearing
+        // the active direction-specific clearance flag.
+        suspendHiddenExitOnOrdinaryUp = sign < 0 && !ordinaryOnly && !alreadyRevealed &&
+            interruptedHiddenXlExit && selection?.isXl == false && continuousVerticalNavigation
         if (sign < 0 || ordinaryOnly || alreadyRevealed) interruptedHiddenXlExit = false
         else if (hiddenExit && continuousVerticalNavigation) interruptedHiddenXlExit = true
     }
@@ -1132,6 +1138,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         }
         interruptedHiddenXlExit = false
         suspendedHiddenExitReturn = null
+        suspendHiddenExitOnOrdinaryUp = false
         lastVerticalPressTime = Long.MIN_VALUE
         verticalInputIntent = false
         lastVerticalPressSign = 0
@@ -1518,12 +1525,17 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                 }
             }
             if (previous?.rowKey != next.rowKey) {
-                val restoreHiddenExit = previous?.isXl == true && !next.isXl &&
+                val restoreHiddenExit = previous != null && !next.isXl &&
                     suspendedHiddenExitReturn == (previous.rowKey to next.rowKey) &&
                     !returningBurstToOrigin
-                suspendedHiddenExitReturn = if (next.isXl && previous != null &&
-                    !previous.isXl && interruptedHiddenXlExit && next.rowIndex > previous.rowIndex)
+                val suspendForXl = next.isXl && previous != null && !previous.isXl &&
+                    interruptedHiddenXlExit && next.rowIndex > previous.rowIndex
+                val suspendForOrdinaryUp = suspendHiddenExitOnOrdinaryUp &&
+                    previous != null && !previous.isXl && !next.isXl &&
+                    next.rowIndex == previous.rowIndex - 1
+                suspendedHiddenExitReturn = if ((suspendForXl || suspendForOrdinaryUp) && previous != null)
                     next.rowKey to previous.rowKey else null
+                suspendHiddenExitOnOrdinaryUp = false
                 if (restoreHiddenExit) {
                     interruptedHiddenXlExit = true
                     XlNavigationTrace.event("BURST_HIDDEN_XL_RETURN") { "row=${next.rowKey}" }
