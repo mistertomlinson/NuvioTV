@@ -5197,6 +5197,25 @@ private fun EnhancedModernHomeRowsListBoundary(
     val liveDistance by rememberUpdatedState<(XlSceneSelection) -> Float?>({ compactDistanceTo(it) })
     val liveForwardRemaining by rememberUpdatedState<() -> Float>({ lastAnchorRemaining() })
     val liveScrollDensity by rememberUpdatedState(doubleUpDensity.density)
+    val ordinaryVelocity = remember(verticalRowListState, xlScene) { XlOrdinaryScrollVelocity() }
+    // Observe only the ordinary scroll owner's two integer coordinates.
+    // No per-frame row maps, artwork reads, or composition invalidations.
+    LaunchedEffect(verticalRowListState, xlScene, xlSceneEnabled) {
+        if (!xlSceneEnabled) {
+            ordinaryVelocity.reset()
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            if (verticalRowListState.isScrollInProgress &&
+                !xlScene.continuousVerticalNavigation && !xlScene.deferredDownwardExit &&
+                xlScene.verticalMotion == null && xlScene.selection?.isXl == false)
+                verticalRowListState.firstVisibleItemIndex to verticalRowListState.firstVisibleItemScrollOffset
+            else null
+        }.collectLatest { sample ->
+            if (sample == null) ordinaryVelocity.reset()
+            else ordinaryVelocity.sample(sample.first, sample.second, android.os.SystemClock.uptimeMillis())
+        }
+    }
     val continuousScroll = remember(verticalRowListState, xlScene, doubleUpScope) {
         XlContinuousScroll(doubleUpScope, verticalRowListState, { liveScrollDensity },
             { liveDistance(it) }, { liveForwardRemaining() }, { xlScene.recordVerticalVelocity(it) },
@@ -6265,7 +6284,13 @@ private fun EnhancedModernHomeRowsListBoundary(
                 // reversal outside a burst still uses the verified XL spring.
                 if (currentXlSceneEnabled && native.action == AndroidKeyEvent.ACTION_DOWN &&
                     (keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP || keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN)) {
-                    val inherited = currentXlScene.inheritedVerticalVelocity()
+                    val ordinaryHandoff = verticalRowListState.isScrollInProgress &&
+                        !currentXlScene.continuousVerticalNavigation &&
+                        !currentXlScene.deferredDownwardExit && currentXlScene.verticalMotion == null &&
+                        currentXlScene.selection?.isXl == false
+                    val inherited = if (ordinaryHandoff)
+                        ordinaryVelocity.current(android.os.SystemClock.uptimeMillis())
+                    else currentXlScene.inheritedVerticalVelocity()
                     val sourceIndex = currentXlScene.selection?.rowIndex
                         ?: currentCarouselRows.indexOfFirst { it.key == focusHolder.activeRowKey }
                     val sourceRow = currentCarouselRows.getOrNull(sourceIndex)
@@ -6312,8 +6337,12 @@ private fun EnhancedModernHomeRowsListBoundary(
                     currentXlScene.noteVerticalPress(if (isUp) -1 else 1, native.eventTime,
                         native.repeatCount > 0, ordinaryOnly = ordinaryOnly, forceCompact = forceCompact,
                         retraceEntry = retraceEntry, preserveHeldBoundary = preserveHeldBoundary)
-                    if (anchor != null && currentXlScene.continuousGapsCollapsed)
+                    if (anchor != null && currentXlScene.continuousGapsCollapsed) {
                         applyCompactHandoff(anchor)
+                        XlNavigationTrace.event("COMPACT_VELOCITY_HANDOFF") {
+                            "ordinary=$ordinaryHandoff inherited=$inherited"
+                        }
+                    }
                     if (native.repeatCount == 0 && currentXlScene.continuousVerticalNavigation) {
                         // In a burst, row ordering (not the temporarily painted
                         // geometry of focus nodes) defines the next destination.
