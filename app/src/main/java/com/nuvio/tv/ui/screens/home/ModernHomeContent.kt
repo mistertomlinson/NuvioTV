@@ -4154,7 +4154,8 @@ fun ModernHomeContent(
             // while that focus handoff is active. In XL the painted card
             // is lifted 8dp from its measured navigation anchor.
             isFastScrolling || (hasXlRows && xlScene.selection?.isXl == true &&
-                !isSidebarExpanded && sidebarFocusRestoreActive)
+                ((!isSidebarExpanded && sidebarFocusRestoreActive) ||
+                    homePopupGlassEnvironment.catalogOptionsFocusRestoreActive))
         }
 
         // Slide+fade catalog rows on platform switch.
@@ -6855,6 +6856,7 @@ private fun EnhancedModernHomeRowsListBoundary(
                 posterFadeViewport = posterFadeViewport,
                 xlArtworkPresentation = xlScene.artwork,
                 xlNavigationFrozen = row.isXl && xlScene.navigationPresentationFrozen,
+                xlMenuBadgeOwner = remember(xlScene, row.key) { { xlScene.selection?.rowKey == row.key } },
                 onHeaderMeasured = remember(xlScene, row.key) { { height -> xlScene.headerHeights[row.key] = height } },
                 onOrdinaryRowMeasured = if (xlSceneEnabled) remember(xlScene, row.key) {
                     { height -> xlScene.rowHeights[row.key] = height }
