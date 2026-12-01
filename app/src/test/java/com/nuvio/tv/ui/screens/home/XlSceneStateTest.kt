@@ -1498,4 +1498,58 @@ class XlSceneStateTest {
         assertTrue(scene.rapidLandingReady)
     }
 
+    @Test fun `four Down taps through XL preserve hidden exit clearance for final ordinary landing`() {
+        val first = selection("MovieLatest", 1)
+        val landscape = selection("MoviePopular", 2)
+        val xl = selection("SeriesXL", 3, true)
+        val portrait = selection("SeriesLatest", 4)
+        val final = selection("SeriesPopular", 5)
+        val scene = XlSceneState(first)
+        scene.noteVerticalPress(1, 1000L, false, ordinaryOnly = true)
+        scene.focus(landscape, layout())
+        scene.noteVerticalRelease()
+        scene.noteVerticalPress(1, 1247L, false)
+        scene.focus(xl, layout())
+        scene.noteVerticalRelease()
+        assertTrue(scene.continuousVerticalNavigation)
+        assertFalse(scene.interruptedHiddenXlExit)
+        scene.noteVerticalPress(1, 1510L, false)
+        scene.focus(portrait, layout())
+        scene.noteVerticalRelease()
+        assertTrue("Exiting an XL within a burst must register the skipped hero entrance",
+            scene.interruptedHiddenXlExit)
+        scene.noteVerticalPress(1, 1801L, false)
+        scene.focus(final, layout())
+        scene.noteVerticalRelease()
+        assertTrue("The next Down must preserve the hidden exit clearance intent",
+            scene.interruptedHiddenXlExit)
+        val plan = XlLandingPaintPlan(mapOf(portrait.rowKey to -579f), 579f)
+        repeat(60) {
+            scene.advanceRapidLanding(final, 0f, 0.016f) { plan }
+            assertNull("Slide-away landing cannot grow an edge mask over the portrait",
+                scene.continuousPresentationMask(260f))
+        }
+        assertTrue(scene.rapidLandingReady)
+        assertEquals(-579f, scene.continuousLandingOffsetPx(portrait.rowKey), 0.01f)
+    }
+
+    @Test fun `ordinary velocity handoff preserves measured travel and rejects stale samples`() {
+        val tracker = XlOrdinaryScrollVelocity()
+        tracker.sample(1, 400, 1000L)
+        tracker.sample(1, 424, 1016L)
+        assertEquals(1500f, tracker.current(1020L), 0.01f)
+        // An index rollover is not a large reversal in physical travel.
+        tracker.sample(2, 4, 1032L)
+        assertEquals(1500f, tracker.current(1032L), 0.01f)
+        tracker.sample(2, 28, 1048L)
+        assertEquals(1500f, tracker.current(1048L), 0.01f)
+        assertEquals(0f, tracker.current(1150L), 0f)
+        tracker.reset()
+        tracker.sample(2, 100, 1200L)
+        assertEquals(0f, tracker.current(1200L), 0f)
+        tracker.sample(2, 84, 1216L)
+        assertEquals(-1000f, tracker.current(1216L), 0.01f)
+        assertEquals(0f, xlRetargetVelocity(tracker.current(1216L), 1), 0f)
+    }
+
 }
