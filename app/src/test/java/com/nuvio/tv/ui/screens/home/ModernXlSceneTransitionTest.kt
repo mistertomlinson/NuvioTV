@@ -744,23 +744,25 @@ class ModernXlSceneTransitionTest {
         assertEquals(24f, landing, 0.6f)
     }
 
-    @Test fun xlExitRevealsTheReadyDestinationBeforeTheRowsSettle() {
+    @Test fun xlExitRetainsTheOldBackdropUntilRowsSettle() {
         content(start = 2)
+        val old = backdrop.token
         press(KeyEvent.KEYCODE_DPAD_UP)
         advance(112)
-        assertEquals("Backdrop A", backdrop.preview?.backdrop)
-        assertTrue("The image must reveal during the scroll", backdrop.revealing)
-        assertTrue(backdrop.dim.value < 0.95f)
+        assertEquals(old, backdrop.token)
+        assertTrue(backdrop.blurred)
         assertFalse(checkNotNull(scene.transition).rowsSettled)
+        awaitRows()
         settle()
+        assertEquals("Backdrop A", backdrop.preview?.backdrop)
+        assertFalse(backdrop.blurred)
     }
 
     @Test fun theXlExitBackdropHasAVisibleFadeAndFinishesBeforeTheOldFourHundredMillisecondReveal() {
         content(start = 2)
         press(KeyEvent.KEYCODE_DPAD_UP)
-        // Readiness and the mixed-mode preparation frames precede the
-        // dissolve. Measure its duration from the first actual opacity
-        // change, not from the key event.
+        awaitRows()
+        // Measure the reveal from settlement, not from the key event.
         var previous = XL_BACKDROP_DIM_ALPHA
         var firstMovingFrame = -1
         var middleFrames = 0
@@ -795,7 +797,8 @@ class ModernXlSceneTransitionTest {
         content(start = 2)
         assertTrue(backdrop.blurred)
         press(KeyEvent.KEYCODE_DPAD_UP)
-        advance(96)
+        awaitRows()
+        advance(48)
         assertEquals("Backdrop A", backdrop.preview?.backdrop)
         assertFalse("Ordinary backdrop must be sharp while it is fading in", backdrop.blurred)
         settle()
@@ -977,15 +980,19 @@ class ModernXlSceneTransitionTest {
         assertEquals(0f, backdrop.gradientAlpha.value, 0.001f)
     }
 
-    @Test fun upwardXlEntryCrossfadesImmediatelyWithoutBlackOrWaitingForRows() {
+    @Test fun upwardXlEntryCrossfadesAfterRowsSettleWithoutBlack() {
         content(start = 3)
+        val old = backdrop.token
         press(KeyEvent.KEYCODE_DPAD_UP)
+        advance(32)
+        assertEquals(old, backdrop.token)
+        awaitRows()
         advance(32)
         assertEquals("XL", backdrop.preview?.title)
         assertTrue(backdrop.blurred)
         assertTrue(backdrop.directEntry)
         assertTrue(backdrop.revealing)
-        assertFalse(checkNotNull(scene.transition).rowsSettled)
+        assertTrue(checkNotNull(scene.transition).rowsSettled)
         var sawGradientFade = false
         repeat(16) {
             assertTrue("Upward entry must never dim through black", backdrop.dim.value in 0f..XL_BACKDROP_DIM_ALPHA + 0.001f)
@@ -1009,10 +1016,11 @@ class ModernXlSceneTransitionTest {
             val target = checkNotNull(scene.selection)
             scene.artwork.frame = XlArtworkFrame(target.rowKey, target.itemKey, target.preview.backdrop)
         }
+        awaitRows()
         advance(32)
         assertEquals("XL", backdrop.preview?.title)
         assertTrue(backdrop.directEntry)
-        assertFalse(checkNotNull(scene.transition).rowsSettled)
+        assertTrue(checkNotNull(scene.transition).rowsSettled)
         assertTrue(backdrop.dim.value <= XL_BACKDROP_DIM_ALPHA)
         settle()
     }
@@ -1124,16 +1132,20 @@ class ModernXlSceneTransitionTest {
         assertEquals(0.dp, scene.headroomValues["C"])
     }
 
-    @Test fun downwardXlEntryStartsDuringMotionWithoutADarkStage() {
+    @Test fun downwardXlEntryStartsAfterMotionWithoutADarkStage() {
         content()
         frameReady.value = false
+        val old = backdrop.token
         press(KeyEvent.KEYCODE_DPAD_DOWN)
+        advance(32)
+        assertEquals(old, backdrop.token)
+        awaitRows()
         advance(32)
         assertEquals("Backdrop XL", backdrop.preview?.backdrop)
         assertTrue(backdrop.revealing)
         assertTrue(backdrop.directEntry)
         assertEquals(XL_VERTICAL_MIXED_BACKDROP_FADE_MS, backdrop.imageFadeMillis)
-        assertFalse(checkNotNull(scene.transition).rowsSettled)
+        assertTrue(checkNotNull(scene.transition).rowsSettled)
         repeat(16) {
             assertTrue("Downward entry must never fade through black", backdrop.dim.value <= XL_BACKDROP_DIM_ALPHA + 0.001f)
             advance(16)
@@ -1154,6 +1166,7 @@ class ModernXlSceneTransitionTest {
             val target = checkNotNull(scene.selection)
             scene.artwork.frame = XlArtworkFrame(target.rowKey, target.itemKey, target.preview.backdrop)
         }
+        awaitRows()
         advance(32)
         assertEquals("XL", backdrop.preview?.title)
         assertTrue(backdrop.revealing)
@@ -1468,11 +1481,12 @@ class ModernXlSceneTransitionTest {
         settle()
     }
 
-    @Test fun compactExitRevealsEarlyWithoutPaintingMetadataOverTheDepartingPoster() {
+    @Test fun compactExitKeepsDepartingPosterIntactBeforeBackdropReveal() {
         content(start = 2, summary = false)
+        val old = backdrop.token
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         advance(64)
-        assertTrue(backdrop.revealing)
+        assertEquals(old, backdrop.token)
         assertFalse(checkNotNull(scene.transition).rowsSettled)
         val posterTop = y("poster-XL")
         val top = (posterTop + 3f).coerceAtLeast(0f).toInt()
@@ -1588,7 +1602,7 @@ class ModernXlSceneTransitionTest {
         assertEquals(0, metadataCount())
     }
 
-    @Test fun heldXlLandingCanRevealBeforeTheCompactGeometryIsRestored() {
+    @Test fun heldXlLandingWaitsForCompactGeometryToBeRestored() {
         content(start = 1)
         frameReady.value = false
         val destination = checkNotNull(rows[2].sceneSelection(0, 2))
@@ -1602,22 +1616,20 @@ class ModernXlSceneTransitionTest {
         assertTrue(scene.backdropPresentationFrozen)
         compose.runOnUiThread {
             scene.noteVerticalRelease()
-            scene.armHeldLandingBackdrop(destination)
         }
         advance(96)
-        assertTrue("Metadata stays frozen during the backdrop reveal", scene.navigationPresentationFrozen)
-        assertTrue("Geometry is still compact", scene.continuousGapsCollapsed)
-        assertFalse(scene.backdropPresentationFrozen)
-        assertEquals(oldToken + 1, backdrop.token)
-        assertTrue(backdrop.blurred)
-        assertEquals(0f, backdrop.dim.value, 0.001f)
-        frameReady.value = true
-        advance(96)
-        assertTrue("The reveal begins before landing geometry is restored", backdrop.dim.value > 0f)
+        assertTrue(scene.navigationPresentationFrozen)
+        assertTrue(scene.continuousGapsCollapsed)
+        assertTrue(scene.backdropPresentationFrozen)
+        assertEquals(oldToken, backdrop.token)
         compose.runOnUiThread {
             scene.prepareContinuousLanding(rows)
             scene.finishContinuousNavigation()
         }
+        advance(96)
+        assertEquals(oldToken + 1, backdrop.token)
+        assertTrue(backdrop.blurred)
+        frameReady.value = true
         advance(400)
         assertEquals("Landing completion must not create another backdrop token", oldToken + 1, backdrop.token)
         assertEquals(XL_BACKDROP_DIM_ALPHA, backdrop.dim.value, 0.001f)
