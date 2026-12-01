@@ -2214,7 +2214,8 @@ internal fun rememberXlBackdropPresentation(
         val boundary = scene.transition
         val boundaryId = boundary?.id
         val dark = darkTarget
-        val exitingXl = !dark && (state.blurred || state.directExit || boundary?.from?.isXl == true)
+        val exitingXl = !dark && (state.blurred || state.directExit)
+        val skippedSharpBoundary = !dark && !target.isXl && !exitingXl && boundary?.from?.isXl == true
         // The renderer owns the admitted image fade independently of the
         // selection gate. A resumed effect for that same image may finish
         // its tint/row handoff, but must not publish a new token or duration.
@@ -2340,6 +2341,34 @@ internal fun rememberXlBackdropPresentation(
                 } ?: true
             }.first { it }
             if (scene.selection?.rowKey != target.rowKey || scene.navigationPresentationFrozen) return@LaunchedEffect
+        }
+        if (skippedSharpBoundary && boundaryId != null) {
+            // The selected row was XL, but its background never committed.
+            // Keep the normal renderer and its gradient; do not mount an
+            // XL dissolve just to re-admit an already sharp background.
+            val incoming = scene.stationaryMetadata?.preview ?: target.preview
+            state.owned = true
+            state.directExit = false
+            state.revealing = true
+            state.imageFadeMillis = 400
+            state.gradientAlpha.snapTo(1f)
+            state.dim.snapTo(0f)
+            state.continuousReveal = true
+            if (firstNonBlank(state.preview?.backdrop, state.preview?.imageUrl) !=
+                firstNonBlank(incoming.backdrop, incoming.imageUrl)) state.token++
+            state.preview = incoming
+            XlNavigationTrace.event("BACKDROP_SHARP_BOUNDARY") {
+                "row=${target.rowKey} token=${state.token} fade=${state.imageFadeMillis}"
+            }
+            snapshotFlow { scene.transition?.let { it.id != boundaryId || it.rowsSettled } ?: true }.first { it }
+            if (boundary?.downwardExit == true) snapshotFlow {
+                scene.transition?.id != boundaryId || scene.exitMetadataAlpha >= 1f
+            }.first { it }
+            scene.complete(boundaryId)
+            snapshotFlow { latestResolved == target.preview }.first { it }
+            state.owned = false
+            state.continuousReveal = false
+            return@LaunchedEffect
         }
         if (exitingXl) {
             // The old composite remains visible while the destination loads.
