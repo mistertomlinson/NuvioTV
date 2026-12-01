@@ -523,7 +523,7 @@ internal fun ModernXlRowSection(
             Box(Modifier.matchParentSize(), contentAlignment = Alignment.TopEnd) {
                 ModernXlComingSoonBadge(
                     text = presentedItem.heroPreview.comingSoonText?.takeIf { it.isNotBlank() },
-                    visible = xlReleaseBadgeVisible(rowHasFocus, menuOwnsFocus, menuBadgeOwner()),
+                    visible = xlReleaseBadgeVisible(rowHasFocus, menuOwnsFocus, menuOwnsFocus && menuBadgeOwner()),
                     modifier = Modifier.offset(y = (primaryMetadataHeight - COMING_SOON_PILL_HEIGHT) / 2f)
                         .testTag("xl-release-badge-${row.key}")
                 )
