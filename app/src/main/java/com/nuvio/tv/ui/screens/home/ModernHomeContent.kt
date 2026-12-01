@@ -1696,11 +1696,7 @@ fun ModernHomeContent(
                         ?.heroPreview
             heroItemRowKey = resolvedRow.key
 
-            android.util.Log.d(
-                "NuvioDetailsFocus",
-                "RESTORE savedRow=$savedRowKey resolvedRow=${resolvedRow.key} " +
-                    "index=$resolvedIndex platform=${focusState.selectedPlatformId}"
-            )
+            Unit
 
             pendingRowFocus.key = resolvedRow.key
             pendingRowFocus.index = resolvedIndex
@@ -2028,10 +2024,7 @@ fun ModernHomeContent(
         var consecutiveConfirmedFrames = 0
         var horizontalPositionPrepared = false
 
-        android.util.Log.d(
-            "NuvioDetailsFocus",
-            "VERIFIED_RESTORE_START target=$targetRowKey/$targetIndex"
-        )
+        Unit
 
         repeat(60) { attempt ->
             withFrameNanos { }
@@ -2057,12 +2050,7 @@ fun ModernHomeContent(
                 if (consecutiveConfirmedFrames >= 3) {
                     pendingRowFocus.finishVerifiedCatalogRestore(nonce)
 
-                    android.util.Log.d(
-                        "NuvioDetailsFocus",
-                        "VERIFIED_RESTORE_COMPLETE " +
-                            "target=$targetRowKey/$targetIndex " +
-                            "attempt=$attempt"
-                    )
+                    Unit
 
                     return@LaunchedEffect
                 }
@@ -2084,12 +2072,7 @@ fun ModernHomeContent(
                 }.getOrDefault(false)
 
             if (attempt == 0) {
-                android.util.Log.d(
-                    "NuvioDetailsFocus",
-                    "VERIFIED_RESTORE_REQUEST " +
-                        "target=$targetRowKey/$targetIndex " +
-                        "accepted=$requested"
-                )
+                Unit
             }
 
             // Preserve the restored viewport whenever possible.
@@ -2117,11 +2100,7 @@ fun ModernHomeContent(
 
         // Never leave a failed restore armed indefinitely.
         if (stillCurrent()) {
-            android.util.Log.w(
-                "NuvioDetailsFocus",
-                "VERIFIED_RESTORE_TIMEOUT " +
-                    "target=$targetRowKey/$targetIndex"
-            )
+            Unit
 
             pendingRowFocus.finishVerifiedCatalogRestore(nonce)
         }
@@ -2759,13 +2738,7 @@ fun ModernHomeContent(
                     .takeIf { it >= 0 } ?: confirmedIndex
             } else confirmedIndex
 
-            android.util.Log.d(
-                "NuvioDetailsFocus",
-                "SAVE clickedRow=$clickedRowKey savedRow=$focusedRowKey " +
-                    "index=$navigationFocusedItemIndex " +
-                    "item=$itemId platform=$latestSelectedPlatformId " +
-                    "vertical=$navigationVerticalIndex/$navigationVerticalOffset"
-            )
+            Unit
 
             navigationSnapshotVerticalIndexRef.set(
                 navigationVerticalIndex
@@ -3633,18 +3606,12 @@ fun ModernHomeContent(
                 pendingRowFocus.savedRestoreNonce =
                     pendingRowFocus.nonce
 
-                android.util.Log.d(
-                    "NuvioDetailsFocus",
-                    "PLATFORM_DOWN_XL target=${firstRow.key}/$index"
-                )
+                Unit
 
                 return@LaunchedEffect
             }
 
-            android.util.Log.w(
-                "NuvioDetailsFocus",
-                "PLATFORM_DOWN_WAIT_TIMEOUT platform=$requestedPlatform"
-            )
+            Unit
         }
 
 
@@ -5875,10 +5842,7 @@ private fun EnhancedModernHomeRowsListBoundary(
                             val nonce = pendingRowFocus.nonce
                             pendingRowFocus.finishVerifiedCatalogRestore(nonce)
 
-                            android.util.Log.d(
-                                "NuvioDetailsFocus",
-                                "VERIFIED_RESTORE_CANCELLED_BY_INPUT"
-                            )
+                            Unit
                         }
                     }
                 }
@@ -6979,19 +6943,7 @@ private fun EnhancedModernHomeRowsListBoundary(
                         focusHolder.activeItemIndex != index ||
                         pendingRowFocus.key != null
                     ) {
-                        android.util.Log.d(
-                            "NuvioDetailsFocus",
-                            "FOCUS_EVENT confirmed=$confirmedFocus " +
-                                "from=${focusHolder.activeRowKey}/${focusHolder.activeItemIndex} " +
-                                "to=$rowKey/$index " +
-                                "pending=${pendingRowFocus.key}/${pendingRowFocus.index} " +
-                                "nonce=${pendingRowFocus.nonce} " +
-                                "scene=${currentXlScene.selection?.rowKey} " +
-                                "continuous=${currentXlScene.continuousVerticalNavigation} " +
-                                "doubleUp=${suppressCatalogSelectionForDoubleUpRef.get()} " +
-                                "vertical=${verticalRowListState.firstVisibleItemIndex}/" +
-                                verticalRowListState.firstVisibleItemScrollOffset
-                        )
+                        Unit
                     }
 
                     if (currentXlSceneEnabled && suppressCatalogSelectionForDoubleUpRef.get()) return@rowFocused
@@ -7006,12 +6958,7 @@ private fun EnhancedModernHomeRowsListBoundary(
 
                     if (confirmedFocus) {
                         if (pendingRowFocus.suppressBringIntoView) {
-                            android.util.Log.d(
-                                "NuvioDetailsFocus",
-                                "CONFIRMED row=$rowKey index=$index " +
-                                    "pendingRow=${pendingRowFocus.key} " +
-                                    "pendingIndex=${pendingRowFocus.index}"
-                            )
+                            Unit
                         }
                         uiCaches.lastActuallyFocusedIndexByRow[
                             rowKey
@@ -7050,13 +6997,7 @@ private fun EnhancedModernHomeRowsListBoundary(
                                 rowFocusRestorerState.value =
                                     confirmedRequester
                             } else {
-                                android.util.Log.d(
-                                    "NuvioDetailsFocus",
-                                    "IGNORED_RESTORER_OVERWRITE " +
-                                        "actual=$rowKey/$index " +
-                                        "target=${pendingRowFocus.key}/" +
-                                        "${pendingRowFocus.index}"
-                                )
+                                Unit
                             }
                         }
                     }

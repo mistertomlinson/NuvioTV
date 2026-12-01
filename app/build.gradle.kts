@@ -34,6 +34,20 @@ val durableSecrets = Properties().apply {
     }
 }
 
+// Public QR login endpoint. Never inherit stale local.properties values.
+val officialTvLoginWebBaseUrl = "https://nuvio.tv/tv-login"
+
+val tvLoginWebBaseUrl =
+    durableSecrets.getProperty("TV_LOGIN_WEB_BASE_URL")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: officialTvLoginWebBaseUrl
+
+require(tvLoginWebBaseUrl == officialTvLoginWebBaseUrl) {
+    "Outdated TV_LOGIN_WEB_BASE_URL in ~/.nuvio/secrets.properties. " +
+        "Update it to $officialTvLoginWebBaseUrl."
+}
+
 fun productionProperty(name: String, defaultValue: String = ""): String =
     durableSecrets.getProperty(name)
         ?.trim()
@@ -81,7 +95,7 @@ android {
         buildConfigField("String", "SIMKL_CLIENT_ID", "\"${productionProperty("SIMKL_CLIENT_ID", "")}\"")
         buildConfigField("String", "SIMKL_APP_NAME", "\"${productionProperty("SIMKL_APP_NAME", "nuvio")}\"")
         buildConfigField("String", "TMDB_API_KEY", "\"${productionProperty("TMDB_API_KEY", "")}\"")
-        buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${productionProperty("TV_LOGIN_WEB_BASE_URL", "https://app.nuvio.tv/tv-login")}\"")
+        buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${tvLoginWebBaseUrl}\"")
         buildConfigField("String", "DONATIONS_BASE_URL", "\"${productionProperty("DONATIONS_BASE_URL", "")}\"")
         buildConfigField("String", "PREMIUMIZE_CLIENT_ID", "\"${productionProperty("PREMIUMIZE_CLIENT_ID", "")}\"")
         buildConfigField("String", "DONATIONS_DONATE_URL", "\"${productionProperty("DONATIONS_DONATE_URL", "")}\"")
@@ -114,7 +128,7 @@ android {
             // Dev environment (from local.dev.properties)
             buildConfigField("String", "SUPABASE_URL", "\"${developmentProperty("SUPABASE_URL", "")}\"")
             buildConfigField("String", "SUPABASE_ANON_KEY", "\"${developmentProperty("SUPABASE_ANON_KEY", "")}\"")
-            buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${developmentProperty("TV_LOGIN_WEB_BASE_URL", "https://app.nuvio.tv/tv-login")}\"")
+            buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${tvLoginWebBaseUrl}\"")
             buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${developmentProperty("PARENTAL_GUIDE_API_URL", "")}\"")
             buildConfigField("String", "INTRODB_API_URL", "\"${developmentProperty("INTRODB_API_URL", "")}\"")
             buildConfigField("String", "TRAILER_API_URL", "\"${developmentProperty("TRAILER_API_URL", "")}\"")
@@ -150,7 +164,7 @@ android {
             // Production environment (from local.properties)
             buildConfigField("String", "SUPABASE_URL", "\"${productionProperty("SUPABASE_URL", "")}\"")
             buildConfigField("String", "SUPABASE_ANON_KEY", "\"${productionProperty("SUPABASE_ANON_KEY", "")}\"")
-            buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${productionProperty("TV_LOGIN_WEB_BASE_URL", "https://app.nuvio.tv/tv-login")}\"")
+            buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${tvLoginWebBaseUrl}\"")
             buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${productionProperty("PARENTAL_GUIDE_API_URL", "")}\"")
             buildConfigField("String", "INTRODB_API_URL", "\"${productionProperty("INTRODB_API_URL", "")}\"")
             buildConfigField("String", "TRAILER_API_URL", "\"${productionProperty("TRAILER_API_URL", "")}\"")

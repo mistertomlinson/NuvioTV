@@ -2201,14 +2201,13 @@ internal fun XlSceneRowHeadroom(
     // These trace sections are emitted only during explicit Android tracing,
     // so they can be correlated with slow XL frames without Logcat or snapshots.
     Spacer(Modifier.layout { measurable, constraints ->
-        val trace = android.os.Build.VERSION.SDK_INT >= 29 && android.os.Trace.isEnabled()
-        if (trace) android.os.Trace.beginSection("NuvioXL Headroom measure")
+        Unit
         try {
             val height = (scene.headroomValues[rowKey] ?: target).roundToPx().coerceAtLeast(0)
             val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
             layout(placeable.width, placeable.height) { placeable.place(0, 0) }
         } finally {
-            if (trace) android.os.Trace.endSection()
+            Unit
         }
     }.testTag("xl-headroom-$rowKey"))
 }
