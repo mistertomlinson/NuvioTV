@@ -1603,4 +1603,13 @@ class XlSceneStateTest {
         assertTrue(scene.backdropPresentationFrozen)
     }
 
+    @Test fun `release date badge survives menu focus loss only on the selected XL row`() {
+        assertTrue(xlReleaseBadgeVisible(true, false, true))
+        assertTrue(xlReleaseBadgeVisible(false, true, true))
+        assertTrue(xlReleaseBadgeVisible(true, true, true))
+        assertFalse(xlReleaseBadgeVisible(false, true, false))
+        assertFalse(xlReleaseBadgeVisible(false, false, true))
+        assertFalse(xlReleaseBadgeVisible(false, false, false))
+    }
+
 }
