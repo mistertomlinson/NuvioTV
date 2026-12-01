@@ -6365,7 +6365,8 @@ private fun EnhancedModernHomeRowsListBoundary(
                             pendingRowFocus.index = itemIndex
                             pendingRowFocus.suppressBringIntoView = true
                             pendingRowFocus.nonce++
-                            continuousScroll.retarget(selected, inherited, direction = sign)
+                            continuousScroll.retarget(selected, inherited, direction = sign,
+                                ordinaryDownHandoff = ordinaryHandoff && collapsing && sign > 0)
                             return@onPreviewKeyEvent true
                         } else if (destinationIndex >= currentCarouselRows.size || destinationIndex < 0) {
                             // A redundant tap at an edge does not end travel.
