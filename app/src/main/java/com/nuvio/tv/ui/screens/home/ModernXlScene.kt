@@ -2306,10 +2306,11 @@ internal fun rememberXlBackdropPresentation(
             repeat(2) { withFrameNanos { } }
             snapshotFlow {
                 scene.transition?.let { move ->
-                    move.id != boundaryId || move.rowsSettled ||
-                        (latestVerticalScrollIdle?.invoke() == true &&
-                            scene.verticalMotion == null && scene.previewReturn == null &&
-                            scene.headroomMoving.values.none { it })
+                    move.id != boundaryId ||
+                        (latestVerticalScrollIdle?.invoke()?.let { idle ->
+                            idle && scene.verticalMotion == null && scene.previewReturn == null &&
+                                scene.headroomMoving.values.none { it }
+                        } ?: move.rowsSettled)
                 } ?: true
             }.first { it }
             if (scene.selection?.rowKey != target.rowKey || scene.navigationPresentationFrozen) return@LaunchedEffect
