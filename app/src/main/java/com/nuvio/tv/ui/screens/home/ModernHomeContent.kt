@@ -5121,26 +5121,10 @@ private fun EnhancedModernHomeRowsListBoundary(
                 scene.landscapePreXlDrawOffsetPx(item.index, currentCarouselRows) +
                 scene.fixedFollowerOffsetForIndex(item.index) + scene.previewReturnOffsetForIndex(item.index) +
                 scene.continuousLandingOffsetPx(row.key)
-            item.index to top
+            XlCompactHandoffRow(item.index, row.key, item.offset, top, item.size - scene.gapPx(row.key))
         }
-        // Pick a visible anchor, but retain offsets for every measured item.
-        // An XL just outside the viewport can become visible immediately
-        // when the following row's 507px hero spacer is removed.
-        val anchor = measured.filter { (index, top) ->
-            val item = info.visibleItemsInfo.first { it.index == index }
-            val height = item.size - scene.gapPx(currentCarouselRows[index].key)
-            top + height > 0f && top < info.viewportSize.height
-        }.minByOrNull { kotlin.math.abs(it.second) } ?: return null
-        val anchorItem = info.visibleItemsInfo.firstOrNull { it.index == anchor.first } ?: return null
-        val offsets = measured.associate { (index, paintedTop) ->
-            val item = info.visibleItemsInfo.first { it.index == index }
-            val removed = if (index >= anchor.first)
-                (anchor.first until index).sumOf { scene.gapPx(currentCarouselRows[it].key) }
-            else -(index until anchor.first).sumOf { scene.gapPx(currentCarouselRows[it].key) }
-            val compactTop = anchor.second + item.offset - anchorItem.offset - removed
-            currentCarouselRows[index].key to (paintedTop - compactTop)
-        }.filterValues { kotlin.math.abs(it) > 0.5f }
-        return Triple(anchor.first, (info.beforeContentPadding - anchor.second).roundToInt(), offsets)
+        return xlCompactHandoffAnchor(measured, currentCarouselRows.map { scene.gapPx(it.key) },
+            info.viewportSize.height, info.beforeContentPadding)
     }
 
     fun applyCompactHandoff(anchor: Triple<Int, Int, Map<String, Float>>) {
