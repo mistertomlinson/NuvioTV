@@ -2268,7 +2268,14 @@ internal fun rememberXlBackdropPresentation(
             // enrichment recomposition may restart this effect for the same item.
             if (!scene.consumeContinuousBackdropReveal(target)) return@LaunchedEffect
             val needsDissolve = dark || state.blurred || state.directExit
-            val fade = if (dark != state.blurred) XL_VERTICAL_MIXED_BACKDROP_FADE_MS else 220
+            // A compact burst may pass through XL without ever admitting a
+            // blurred frame. In that case this is an ordinary sharp-to-sharp
+            // crossfade, not a mixed-mode transition.
+            val fade = when {
+                !needsDissolve -> 400
+                dark != state.blurred -> XL_VERTICAL_MIXED_BACKDROP_FADE_MS
+                else -> 220
+            }
             val warm = if (dark != state.blurred) XL_MIXED_BACKDROP_WARM_FRAMES else 0
             state.imageFadeMillis = fade
             state.directExit = !dark && needsDissolve
@@ -2287,6 +2294,13 @@ internal fun rememberXlBackdropPresentation(
                 repeat(warm) { withFrameNanos { } }
                 state.animateCommittedTint(tintScope, fade, dark)
                 if (needsDissolve) withTimeoutOrNull(2_000L) { snapshotFlow { state.transitionFinished() }.first { it } }
+                else {
+                    // Ordinary Crossfade has no XL completion callback.
+                    // Keep its normal duration while the ordinary resolver
+                    // catches up; dropping continuousReveal while owned
+                    // would select the zero-duration owned-image path.
+                    snapshotFlow { latestResolved == target.preview }.first { it }
+                }
             } finally {
                 if (state.token == revealToken && !scene.backdropPresentationFrozen) {
                     state.directEntry = false
