@@ -1612,4 +1612,33 @@ class XlSceneStateTest {
         assertFalse(xlReleaseBadgeVisible(false, false, false))
     }
 
+    @Test fun `unrevealed portrait clearance survives ordinary Up Down reversal`() {
+        val xl = selection("XL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val landscape = selection("Landscape", 2)
+        val scene = XlSceneState(xl)
+        scene.beginContinuousNavigation()
+        scene.noteVerticalPress(1, 1000L, false)
+        scene.focus(portrait, layout())
+        scene.noteVerticalRelease()
+        scene.noteVerticalPress(1, 1350L, false)
+        scene.focus(landscape, layout())
+        scene.noteVerticalRelease()
+        assertTrue(scene.interruptedHiddenXlExit)
+        scene.noteVerticalPress(-1, 1700L, false)
+        scene.focus(portrait, layout())
+        scene.noteVerticalRelease()
+        assertFalse(scene.interruptedHiddenXlExit)
+        scene.noteVerticalPress(1, 2000L, false)
+        scene.focus(landscape, layout())
+        scene.noteVerticalRelease()
+        assertTrue("Resume the skipped portrait clearance on the return landing", scene.interruptedHiddenXlExit)
+        val plan = XlLandingPaintPlan(mapOf(portrait.rowKey to -579f), 579f)
+        repeat(60) {
+            scene.advanceRapidLanding(landscape, 0f, 0.016f) { plan }
+            assertNull(scene.continuousPresentationMask(260f))
+        }
+        assertTrue(scene.rapidLandingReady)
+    }
+
 }
