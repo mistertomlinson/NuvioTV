@@ -2844,10 +2844,19 @@ fun ModernHomeContent(
         }
         val xlBackdrop = rememberXlBackdropPresentation(xlScene, hasXlRows, resolvedHero, isCarouselFocused,
             pageStartsWithXl = carouselRows.firstOrNull()?.isXl == true,
-            verticalScrollIdle = { !verticalRowListState.isScrollInProgress })
-        val visualHero = if (hasXlRows && xlScene.ordinaryVerticalHold != null &&
-            xlScene.selection?.isXl == false && xlScene.transition == null) xlScene.ordinaryVerticalHold
-            else if (hasXlRows && xlScene.backdropPresentationFrozen) (if (xlBackdrop.owned) xlBackdrop.preview else xlScene.navigationFrozenBackdrop) ?: xlBackdrop.preview ?: resolvedHero
+            verticalScrollIdle = {
+                !verticalRowListState.isScrollInProgress && !heroFrozenForSlide &&
+                    !heroFrozenForRapidNav && !isFastScrolling && !fastScrollLandingVisualPending
+            })
+        // The retained ordinary metadata is not an image owner. During an
+        // XL dissolve it can describe an intermediate row while the
+        // committed backdrop is still the previous row or final destination.
+        val visualHero = if (hasXlRows && xlScene.backdropPresentationFrozen)
+                (if (xlBackdrop.owned) xlBackdrop.preview else xlScene.navigationFrozenBackdrop) ?: xlBackdrop.preview ?: resolvedHero
+            else if (xlBackdrop.owned && (xlBackdrop.blurred || xlBackdrop.directEntry ||
+                xlBackdrop.directExit || xlBackdrop.continuousReveal)) xlBackdrop.preview
+            else if (hasXlRows && xlScene.ordinaryVerticalHold != null &&
+                xlScene.selection?.isXl == false && xlScene.transition == null) xlScene.ordinaryVerticalHold
             else if (xlBackdrop.owned) xlBackdrop.preview
             else xlScene.transition?.outgoingBackdrop ?: resolvedHero
         androidx.compose.runtime.SideEffect { xlScene.recordBackdrop(visualHero) }
