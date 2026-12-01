@@ -557,6 +557,9 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     private var burstOriginFrame by mutableStateOf<XlRetainedPresentation?>(null)
     var returningBurstToOrigin by mutableStateOf(false)
         private set
+    // A direct return below an XL must keep the hero behind the exiting XL
+    // edge until the real row clearance has been restored.
+    private var returningFromAboveXlKey by mutableStateOf<String?>(null)
     // A return followed by another ordinary key retains the same hero.
     // The selected row, rather than the abandoned landscape row, owns
     // its entering mask and the restoration of any XL gap above it.
@@ -626,6 +629,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             rapidPresentation.clear()
             burstOriginFrame = null
             returningBurstToOrigin = false
+            returningFromAboveXlKey = null
             clearReturnedHeroContinuation()
             clearCancelledClearanceHero()
             return
@@ -647,14 +651,18 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         }
         val metadata = held ?: landing?.let { XlMetadataSnapshot(it.rowKey, it.preview) }
             ?: paintedMetadata?.takeIf { paintedAlpha > 0f }
+        // Focus may already be XL while the previous ordinary hero is
+        // still painted. Its ownership comes from the outgoing boundary,
+        // not the currently selected XL.
+        val owner = selection?.takeIf { !it.isXl && it.rowKey == metadata?.rowKey }
+            ?: transition?.from?.takeIf { !it.isXl && it.rowKey == metadata?.rowKey }
         val frame = XlRetainedPresentation(metadata,
             if (held != null || landing != null) metadataEpoch else paintedEpoch,
             if (held != null) ordinaryVerticalHoldOffset else if (landing != null) 0f else paintedTranslation,
             if (held != null) ordinaryVerticalHoldAlpha else if (landing != null) rapidLandingMetadataAlpha else paintedAlpha,
             if (held != null || landing != null) 0f else paintedClipTop, mask,
-            originRowIndex = selection?.rowIndex ?: -1)
-        if (burstOriginFrame == null && selection?.isXl == false &&
-            frame.metadata?.rowKey == selection?.rowKey && frame.alpha > 0f)
+            originRowIndex = owner?.rowIndex ?: selection?.rowIndex ?: -1)
+        if (burstOriginFrame == null && owner != null && frame.alpha > 0f)
             burstOriginFrame = frame
         rapidPresentation.capture(frame)
     }
@@ -675,8 +683,19 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                 ?.plus(continuousLandingOffsetPx(target.rowKey)) ?: return null)
             // Anchor the returning hero to the real row, not the retired
             // accumulated scroll distance (which may have overshot).
-            return origin.copy(translation = offset,
-                mask = offset to (offset + ordinaryTop.value * density))
+            val bottom = offset + ordinaryTop.value * density
+            val xlEdge = returningFromAboveXlKey?.let { key ->
+                info.visibleItemsInfo.firstOrNull { it.key == key }?.let { item ->
+                    item.offset + info.beforeContentPadding + item.size +
+                        continuousLandingOffsetPx(key) - xlContentLift.value * density +
+                        (summaryTrailingGapReductions[key]?.value ?: 0f) * density
+                }
+            }
+            val top = maxOf(offset, xlEdge ?: offset)
+            val clip = if (xlEdge == null) origin.clipTop else maxOf(0f,
+                xlEdge - metadataTopFor(origin.metadata?.rowKey).value * density - offset)
+            return origin.copy(translation = offset, clipTop = clip,
+                mask = if (top < bottom) top to bottom else 0f to 0f)
         }
         val frame = retainedBurstPresentation ?: return null
         val target = selection?.takeIf { it.isXl } ?: return frame
@@ -696,6 +715,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         if (retractingMaskProgress > 0f) return 0f to (ordinaryTopPx * retractingMaskProgress)
         if (cancelledClearanceHero != null) return null
         if (retainedBurstIdentity != null) return retainedPresentationForLayout(layout)?.mask
+            ?.takeIf { it.first < it.second }
         val plan = rapidLandingPlan ?: return null
         if (selection?.isXl != false || plan.virtualClearancePx > 0f ||
             rapidLandingEpoch != continuousInputEpoch) return null
@@ -1007,7 +1027,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         // row, not after the old landscape's mask has travelled offscreen.
         // For this specific continuation, prepare on the first finite
         // approach frame; further keys can still retarget the paint plan.
-        val canPrepare = (continuingReturnedHero && remaining.isFinite()) ||
+        val canPrepare = ((continuingReturnedHero || returningFromAboveXlKey != null) && remaining.isFinite()) ||
             (!verticalKeyHeld && rapidLandingReleasedSeconds >= 0.07f &&
                 kotlin.math.abs(remaining) <= 180f * density)
         if (canPrepare && rapidLandingPlan == null && retainedBurstPresentation == null) {
@@ -1483,6 +1503,9 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                     origin.originRowIndex == next.rowIndex &&
                     kotlin.math.abs(previous.rowIndex - next.rowIndex) == 1
                 returningBurstToOrigin = directReturn || continueOrdinary
+                returningFromAboveXlKey = previous?.takeIf {
+                    directReturn && it.rowIndex < next.rowIndex
+                }?.rowKey
                 clearReturnedHeroContinuation()
                 if (continueOrdinary) {
                     continuingReturnedHero = true
