@@ -1450,4 +1450,52 @@ class XlSceneStateTest {
         assertFalse(scene.rapidLandingMetadata)
     }
 
+    @Test fun `compact takeover preserves the offscreen XL that was pushed above the viewport`() {
+        // Physical-pixel geometry from the 16.631s trace frame.
+        // The ordinary row is the visible anchor, but the preceding XL
+        // is still measured and must retain its full -579px correction.
+        val result = checkNotNull(xlCompactHandoffAnchor(
+            listOf(
+                XlCompactHandoffRow(0, "XL", -1004, -913f, 817),
+                XlCompactHandoffRow(1, "Portrait", -139, 531f, 448),
+                XlCompactHandoffRow(2, "Landscape", 864, 1027f, 330)
+            ), listOf(0, 507, 0), viewportHeight = 1080, padding = 163))
+        assertEquals(1, result.first)
+        assertEquals(-368, result.second)
+        assertEquals(-579f, result.third.getValue("XL"), 0f)
+        assertFalse(result.third.containsKey("Portrait"))
+        assertFalse(result.third.containsKey("Landscape"))
+    }
+
+    @Test fun `compact Down return from an interrupted Up into XL retains the outgoing ordinary hero`() {
+        val xl = selection("XL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val scene = XlSceneState(portrait)
+        val hero = XlMetadataSnapshot(portrait.rowKey, portrait.preview)
+        scene.recordMetadata(hero)
+        scene.focus(xl, layout())
+        assertEquals(hero, scene.transition?.outgoingMetadata)
+        scene.recordMetadata(hero, translation = 180f)
+        scene.captureBurstOutgoingMask(180f to 440f)
+        assertEquals(1, scene.retainedBurstIdentity?.originRowIndex)
+        scene.beginContinuousNavigation()
+        scene.focus(portrait, layout())
+        scene.noteVerticalRelease()
+        assertTrue(scene.returningBurstToOrigin)
+        assertEquals(hero, scene.retainedBurstIdentity?.metadata)
+        assertNull("The returning owner is not an abandoned travelling mask",
+            scene.retainedBurstPresentation)
+        val anchor = scene.posterAnchorPx(portrait) - scene.headerPx(portrait.rowKey)
+        val crossing = positionedLayout("XL" to 50, "Portrait" to anchor + 120)
+        assertEquals(330f to 380f, scene.continuousPresentationMask(260f, crossing))
+        val landed = positionedLayout("XL" to -400, "Portrait" to anchor)
+        assertEquals(0f to 260f, scene.continuousPresentationMask(260f, landed))
+        repeat(45) {
+            scene.advanceRapidLanding(portrait, 0f, 0.016f) { XlLandingPaintPlan(emptyMap(), 0f) }
+            assertEquals(0f to 260f, scene.continuousPresentationMask(260f, landed))
+            assertEquals(hero, scene.retainedBurstIdentity?.metadata)
+        }
+        assertTrue(scene.rapidLandingReady)
+    }
+
 }
