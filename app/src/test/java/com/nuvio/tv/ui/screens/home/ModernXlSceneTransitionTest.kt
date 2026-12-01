@@ -72,7 +72,7 @@ class ModernXlSceneTransitionTest {
         if (::activity.isInitialized) compose.runOnUiThread { activity.pause().stop().destroy() }
     }
 
-    private fun content(start: Int = 1, summary: Boolean = true, header: Int = 40, fullWidth: Boolean = false, freezeHero: Boolean = false, metadataTop: Int = 24, shortMetadata: Boolean = false, paintFocusedState: Boolean = false, landscapeFollower: Boolean = false, ordinaryPosterHeight: androidx.compose.ui.unit.Dp = 200.dp, landscapeAboveXl: Boolean = false) {
+    private fun content(start: Int = 1, summary: Boolean = true, header: Int = 40, fullWidth: Boolean = false, freezeHero: Boolean = false, metadataTop: Int = 24, shortMetadata: Boolean = false, paintFocusedState: Boolean = false, landscapeFollower: Boolean = false, ordinaryPosterHeight: androidx.compose.ui.unit.Dp = 200.dp, landscapeAboveXl: Boolean = false, backdropIdle: (() -> Boolean)? = null) {
         rows = listOf(row("Earlier", 0), row("A", 1, description = if (shortMetadata) "" else "Synopsis A").copy(landscapePosters = landscapeAboveXl), row("XL", 2, true, summary), row("C", 3).copy(landscapePosters = landscapeFollower), row("D", 4))
         scene = XlSceneState(rows[start].sceneSelection(0, start), rows).apply {
             fullWidthIcons = fullWidth
@@ -85,7 +85,7 @@ class ModernXlSceneTransitionTest {
             activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             activity.get().setContent {
                 MaterialTheme {
-                    backdrop = rememberXlBackdropPresentation(scene, true, resolved.value, carouselFocused.value, startsWithXl.value)
+                    backdrop = rememberXlBackdropPresentation(scene, true, resolved.value, carouselFocused.value, startsWithXl.value, verticalScrollIdle = backdropIdle)
                     val visibleBackdrop = if (backdrop.owned) backdrop.preview else scene.transition?.outgoingBackdrop ?: resolved.value
                     val token = backdrop.token
                     SideEffect {
@@ -1801,6 +1801,67 @@ class ModernXlSceneTransitionTest {
         assertFalse(backdrop.directExit)
         advance(480)
         assertEquals(XL_BACKDROP_DIM_ALPHA, backdrop.dim.value, 0.001f)
+    }
+
+    @Test fun ordinaryDoubleUpArrivalKeeps400msRevealUntilResolverAndPlatformFocusCatchUp() {
+        content(start = 3)
+        val old = backdrop.preview
+        val oldToken = backdrop.token
+        val destination = checkNotNull(rows[0].sceneSelection(0, 0))
+        compose.runOnIdle { scene.beginFastReturn(destination, list.layoutInfo, rows) }
+        advance(96)
+        assertEquals(old, backdrop.preview)
+        assertEquals(oldToken, backdrop.token)
+        compose.runOnIdle {
+            scene.finishFastReturn(destination, rows)
+            scene.cancelFastReturn()
+        }
+        advance(96)
+        assertEquals(destination.preview, backdrop.preview)
+        assertEquals(oldToken + 1, backdrop.token)
+        assertEquals(400, backdrop.imageFadeMillis)
+        assertTrue(backdrop.continuousReveal)
+        assertTrue(backdrop.owned)
+        compose.runOnIdle { carouselFocused.value = true }
+        advance(480)
+        assertEquals(oldToken + 1, backdrop.token)
+        assertEquals(400, backdrop.imageFadeMillis)
+        assertTrue(backdrop.continuousReveal)
+        compose.runOnIdle { resolved.value = destination.preview }
+        advance(96)
+        assertFalse(backdrop.owned)
+        assertFalse(backdrop.continuousReveal)
+    }
+
+    @Test fun boundarylessXlExitDoesNotAdmitAnyOrdinaryBackdropUntilPhysicalIdle() {
+        val idle = mutableStateOf(false)
+        content(start = 2, backdropIdle = { idle.value })
+        val old = backdrop.preview
+        val oldToken = backdrop.token
+        val intermediate = checkNotNull(rows[1].sceneSelection(0, 1))
+        val destination = checkNotNull(rows[0].sceneSelection(0, 0))
+        compose.runOnIdle {
+            scene.focus(intermediate, list.layoutInfo, animate = false, rows = rows)
+            resolved.value = intermediate.preview
+        }
+        advance(96)
+        assertNull(scene.transition)
+        assertEquals(oldToken, backdrop.token)
+        assertEquals(old, backdrop.preview)
+        compose.runOnIdle { scene.focus(destination, list.layoutInfo, animate = false, rows = rows) }
+        advance(240)
+        assertNull(scene.transition)
+        assertEquals(oldToken, backdrop.token)
+        assertEquals(old, backdrop.preview)
+        assertTrue(backdrop.blurred)
+        compose.runOnIdle {
+            resolved.value = destination.preview
+            idle.value = true
+        }
+        advance(112)
+        assertEquals(oldToken + 1, backdrop.token)
+        assertEquals(destination.preview, backdrop.preview)
+        assertFalse(backdrop.blurred)
     }
 
 }
