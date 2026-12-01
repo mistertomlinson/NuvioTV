@@ -1699,4 +1699,44 @@ class ModernXlSceneTransitionTest {
         assertEquals(XL_BACKDROP_DIM_ALPHA, backdrop.dim.value, 0.001f)
     }
 
+    @Test fun rapidLandingPastUnshownXlUsesTheOrdinaryBackdropDuration() {
+        content(start = 1)
+        val oldToken = backdrop.token
+        val original = backdrop.preview
+        val xl = checkNotNull(rows[2].sceneSelection(0, 2))
+        val destination = checkNotNull(rows[3].sceneSelection(0, 3))
+        compose.runOnIdle {
+            scene.beginContinuousNavigation()
+            scene.focus(xl, list.layoutInfo, rows = rows)
+        }
+        advance(96)
+        assertEquals(oldToken, backdrop.token)
+        assertEquals(original, backdrop.preview)
+        assertFalse(backdrop.blurred)
+        compose.runOnIdle {
+            scene.focus(destination, list.layoutInfo, rows = rows)
+            scene.prepareContinuousLanding(rows)
+            scene.finishContinuousNavigation()
+        }
+        advance(96)
+        assertEquals(oldToken + 1, backdrop.token)
+        assertEquals(destination.preview, backdrop.preview)
+        assertFalse(backdrop.blurred)
+        assertFalse(backdrop.directExit)
+        assertTrue(backdrop.continuousReveal)
+        assertEquals(400, backdrop.imageFadeMillis)
+        // The ordinary resolver may still hold the previous preview. Do not
+        // switch to the zero-duration owned-image path while it catches up.
+        advance(480)
+        assertTrue(backdrop.continuousReveal)
+        assertTrue(backdrop.owned)
+        assertEquals(400, backdrop.imageFadeMillis)
+        compose.runOnIdle { resolved.value = destination.preview }
+        advance(64)
+        assertFalse(backdrop.owned)
+        assertFalse(backdrop.continuousReveal)
+        assertEquals(0f, backdrop.dim.value, 0.001f)
+        assertEquals(1f, backdrop.gradientAlpha.value, 0.001f)
+    }
+
 }
