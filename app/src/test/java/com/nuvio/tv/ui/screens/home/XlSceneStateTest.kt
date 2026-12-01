@@ -1585,7 +1585,7 @@ class XlSceneStateTest {
         assertEquals(-579f, scene.continuousLandingOffsetPx(portrait.rowKey), 0.01f)
     }
 
-    @Test fun `released direct downward exit admits backdrop before separation but held and burst input remain frozen`() {
+    @Test fun `released direct downward exit keeps backdrop frozen until geometry is restored`() {
         val xl = selection("XL", 0, true)
         val portrait = selection("Portrait", 1)
         val scene = XlSceneState(xl)
@@ -1596,7 +1596,7 @@ class XlSceneStateTest {
         scene.noteVerticalRelease()
         assertTrue(scene.deferredDownwardExit)
         assertTrue(scene.navigationPresentationFrozen)
-        assertFalse("Artwork can start independently of the delayed row separation",
+        assertTrue("Backdrop must remain frozen through delayed row separation",
             scene.backdropPresentationFrozen)
         scene.noteVerticalPress(1, 1200L, false, forceCompact = true)
         assertTrue(scene.continuousVerticalNavigation)
