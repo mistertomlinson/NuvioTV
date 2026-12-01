@@ -2554,7 +2554,8 @@ internal fun rememberXlBackdropPresentation(
         if (!dark && latestResolved == target.preview) state.owned = false
     }
     LaunchedEffect(resolvedHero, state.owned, scene.transition, selected?.isXl, scene.backdropPresentationFrozen, state.continuousReveal) {
-        if (scene.backdropPresentationFrozen || state.continuousReveal) return@LaunchedEffect
+        if (scene.backdropPresentationFrozen || state.continuousReveal ||
+            selected?.let { scene.hasContinuousBackdropReveal(it) } == true) return@LaunchedEffect
         scene.resolveStationaryMetadata(resolvedHero)
         if (scene.transition == null && !state.directExit && selected?.isXl != true && state.dim.value == 0f &&
             resolvedHero == selected?.preview) state.owned = false
