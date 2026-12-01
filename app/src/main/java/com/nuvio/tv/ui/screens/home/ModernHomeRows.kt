@@ -3254,11 +3254,13 @@ private fun ModernCarouselCard(
             Box(modifier = Modifier.fillMaxSize()) {
                 val mediaLayerModifier = remember(
                     hasLandscapeLogo,
+                    keepLogoDuringTrailer,
                     showHeavyOverlays,
                     hideCustomLandscapeChromeForTrailer
                 ) {
                     if (
                         hasLandscapeLogo &&
+                        !keepLogoDuringTrailer &&
                         showHeavyOverlays &&
                         !hideCustomLandscapeChromeForTrailer
                     ) {
@@ -3399,6 +3401,18 @@ private fun ModernCarouselCard(
                             .graphicsLayer { alpha = topOverlayAlpha }
                             .background(Color.Black)
                     )
+                }
+
+                // XL uses a single cached gradient immediately below
+                // either logo variant, above the poster or playing trailer.
+                // Do not tie this contrast treatment to logo load success.
+                if (useLandscapePosters && keepLogoDuringTrailer &&
+                    showHeavyOverlays && !hideCustomLandscapeChromeForTrailer) {
+                    Box(Modifier.fillMaxSize().drawWithCache {
+                        onDrawBehind {
+                            drawRect(MODERN_XL_LOGO_GRADIENT, alpha = heavyOverlayAlpha.value)
+                        }
+                    })
                 }
 
                 if (
