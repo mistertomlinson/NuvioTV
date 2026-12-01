@@ -1641,4 +1641,47 @@ class XlSceneStateTest {
         assertTrue(scene.rapidLandingReady)
     }
 
+    @Test fun `new compact hero clears portrait even when no hidden exit flag survives`() {
+        val xl = selection("XL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val landscape = selection("Landscape", 2)
+        val scene = XlSceneState(xl)
+        scene.beginContinuousNavigation()
+        scene.focus(portrait, layout())
+        scene.noteVerticalRelease()
+        val portraitPlan = XlLandingPaintPlan(mapOf(xl.rowKey to -72f), 72f)
+        repeat(60) {
+            if (scene.rapidLandingMetadataAlpha <= 0f)
+                scene.advanceRapidLanding(portrait, 0f, 0.016f) { portraitPlan }
+        }
+        assertTrue(scene.rapidLandingMetadataAlpha in 0.01f..0.99f)
+        assertTrue(scene.interruptTentativeLandingPresentation())
+        scene.noteVerticalPress(1, 1000L, false)
+        scene.focus(landscape, layout())
+        scene.noteVerticalRelease()
+        assertFalse("The previous partial hero clears the historical flag", scene.interruptedHiddenXlExit)
+        assertFalse(scene.returningBurstToOrigin)
+        val plan = xlLandingPaintPlan(listOf(xl.rowKey, portrait.rowKey, landscape.rowKey),
+            listOf(0f, 507f, 0f), 2, null,
+            xlRapidLandingClearsPredecessor(false, false, true, scene.returningBurstToOrigin),
+            483f, 96f)
+        assertEquals(579f, plan.virtualClearancePx, 0.01f)
+        repeat(90) {
+            scene.advanceRapidLanding(landscape, 0f, 0.016f) { plan }
+            assertNull("A new hero cannot sweep a mask over the departing portrait",
+                scene.continuousPresentationMask(518.4f))
+        }
+        assertTrue(scene.rapidLandingReady)
+        assertEquals(-579f, scene.continuousLandingOffsetPx(portrait.rowKey), 0.01f)
+        assertEquals(0f, scene.continuousLandingOffsetPx(landscape.rowKey), 0.01f)
+    }
+
+    @Test fun `rapid clearance policy preserves retained ordinary hero and other row types`() {
+        assertTrue(xlRapidLandingClearsPredecessor(false, false, true, false))
+        assertFalse(xlRapidLandingClearsPredecessor(false, false, true, true))
+        assertFalse(xlRapidLandingClearsPredecessor(false, false, false, false))
+        assertFalse(xlRapidLandingClearsPredecessor(true, false, true, false))
+        assertTrue(xlRapidLandingClearsPredecessor(false, true, false, true))
+    }
+
 }
