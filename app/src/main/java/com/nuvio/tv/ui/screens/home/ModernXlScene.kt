@@ -32,6 +32,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val XL_BACKDROP_REVEAL_MS = 180
 internal const val XL_MIXED_BACKDROP_FADE_MS = 300
+// Direct vertical boundaries and accepted rapid landings should feel like
+// ordinary navigation, rather than extending the mixed-mode dissolve.
+internal const val XL_VERTICAL_MIXED_BACKDROP_FADE_MS = 220
 internal const val XL_MIXED_BACKDROP_WARM_FRAMES = 2
 internal const val XL_CONTINUOUS_NAV_INTERVAL_MS = 400L
 internal const val XL_EXIT_SEPARATION_DELAY_MS = 300L
@@ -334,9 +337,11 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     }
 
     val backdropPresentationFrozen: Boolean
-        get() = doubleUpBackdropArmed || fastReturn != null || (navigationPresentationFrozen && !(continuousHeldScroll && !verticalKeyHeld &&
-            earlyContinuousBackdrop != null &&
-            earlyContinuousBackdrop == selection?.let { it.rowKey to it.itemKey }))
+        get() = doubleUpBackdropArmed || fastReturn != null ||
+            (deferredDownwardExit && (verticalKeyHeld || transition?.downwardExit != true)) ||
+            (continuousVerticalNavigation && !(continuousHeldScroll && !verticalKeyHeld &&
+                earlyContinuousBackdrop != null &&
+                earlyContinuousBackdrop == selection?.let { it.rowKey to it.itemKey }))
 
     fun armHeldLandingBackdrop(target: XlSceneSelection) {
         if (!continuousVerticalNavigation || !continuousHeldScroll || verticalKeyHeld || !target.isXl ||
@@ -736,6 +741,10 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     // never appeared may use the slide-away recovery.
     var interruptedHiddenXlExit by mutableStateOf(false)
         private set
+    // Entering a second XL temporarily suspends the hidden-exit clearance.
+    // An immediate return to the ordinary row must restore that intent,
+    // rather than inventing a new edge fade over the preceding portrait.
+    private var suspendedHiddenExitReturn: Pair<String, String>? = null
 
     fun isInterruptedXlEntryReturn(destinationKey: String?): Boolean {
         val move = transition ?: return false
@@ -801,6 +810,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         if (!ordinaryOnly && !retraceEntry && !preserveHeldBoundary &&
             (forceCompact || repeated || rapid || continuousVerticalNavigation))
             beginContinuousNavigation()
+        if (ordinaryOnly || alreadyRevealed) suspendedHiddenExitReturn = null
         if (sign < 0 || ordinaryOnly || alreadyRevealed) interruptedHiddenXlExit = false
         else if (hiddenExit && continuousVerticalNavigation) interruptedHiddenXlExit = true
     }
@@ -1145,6 +1155,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             }
         }
         interruptedHiddenXlExit = false
+        suspendedHiddenExitReturn = null
         lastVerticalPressTime = Long.MIN_VALUE
         verticalInputIntent = false
         lastVerticalPressSign = 0
@@ -1528,6 +1539,18 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                     // No independently travelling/retiring mask may obscure
                     // the newly focused ordinary row.
                     rapidPresentation.clear()
+                }
+            }
+            if (previous?.rowKey != next.rowKey) {
+                val restoreHiddenExit = previous?.isXl == true && !next.isXl &&
+                    suspendedHiddenExitReturn == (previous.rowKey to next.rowKey) &&
+                    !returningBurstToOrigin
+                suspendedHiddenExitReturn = if (next.isXl && previous != null &&
+                    !previous.isXl && interruptedHiddenXlExit && next.rowIndex > previous.rowIndex)
+                    next.rowKey to previous.rowKey else null
+                if (restoreHiddenExit) {
+                    interruptedHiddenXlExit = true
+                    XlNavigationTrace.event("BURST_HIDDEN_XL_RETURN") { "row=${next.rowKey}" }
                 }
             }
             if (next.isXl) interruptedHiddenXlExit = false
@@ -2269,7 +2292,7 @@ internal fun rememberXlBackdropPresentation(
             // enrichment recomposition may restart this effect for the same item.
             if (!scene.consumeContinuousBackdropReveal(target)) return@LaunchedEffect
             val needsDissolve = dark || state.blurred || state.directExit
-            val fade = if (dark != state.blurred) XL_MIXED_BACKDROP_FADE_MS else 220
+            val fade = if (dark != state.blurred) XL_VERTICAL_MIXED_BACKDROP_FADE_MS else 220
             val warm = if (dark != state.blurred) XL_MIXED_BACKDROP_WARM_FRAMES else 0
             state.imageFadeMillis = fade
             state.directExit = !dark && needsDissolve
@@ -2298,9 +2321,11 @@ internal fun rememberXlBackdropPresentation(
             if (!dark && latestResolved == target.preview) state.owned = false
             return@LaunchedEffect
         }
-        // A vertical boundary must settle before publishing the next backdrop.
-        // A later key cancels this wait and freezes the old presentation.
-        if (boundaryId != null && !carouselFocused && scene.verticalInputIntent) {
+        // Keep row settlement as a completion gate, not an image-start
+        // gate. A prepared XL boundary can dissolve during travel; rapid
+        // navigation still freezes admission through its own input gate.
+        val xlBoundary = boundary?.let { it.from.isXl || it.to.isXl } == true
+        if (boundaryId != null && !xlBoundary && !carouselFocused && scene.verticalInputIntent) {
             if (!state.owned) state.preview = boundary?.outgoingBackdrop ?: state.preview ?: latestResolved
             state.owned = true
             snapshotFlow { scene.transition?.let { it.id != boundaryId || it.rowsSettled } ?: true }.first { it }
@@ -2312,7 +2337,7 @@ internal fun rememberXlBackdropPresentation(
             state.owned = true
             state.revealing = true
             state.directExit = true
-            val fade = if (state.blurred) XL_MIXED_BACKDROP_FADE_MS else XL_BACKDROP_REVEAL_MS
+            val fade = if (state.blurred) XL_VERTICAL_MIXED_BACKDROP_FADE_MS else XL_BACKDROP_REVEAL_MS
             val warm = if (state.blurred) XL_MIXED_BACKDROP_WARM_FRAMES else 0
             state.imageFadeMillis = fade
             state.gradientAlpha.snapTo(0f)
@@ -2395,7 +2420,7 @@ internal fun rememberXlBackdropPresentation(
             if (!latestCarouselFocused) snapshotFlow { scene.artwork.ready(target.rowKey, target.itemKey,
                 firstNonBlank(target.preview.backdrop, target.preview.imageUrl)) || latestCarouselFocused }.first { it }
             val mixed = !state.blurred
-            val fade = if (mixed) XL_MIXED_BACKDROP_FADE_MS else 220
+            val fade = if (mixed) XL_VERTICAL_MIXED_BACKDROP_FADE_MS else 220
             state.token++
             state.preview = target.preview
             state.blurred = true
