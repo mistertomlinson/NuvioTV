@@ -5115,19 +5115,24 @@ private fun EnhancedModernHomeRowsListBoundary(
         val info = verticalRowListState.layoutInfo
         if (info.totalItemsCount != currentCarouselRows.size) return null
         val scene = currentXlScene
-        val visible = info.visibleItemsInfo.mapNotNull { item ->
+        val measured = info.visibleItemsInfo.mapNotNull { item ->
             val row = currentCarouselRows.getOrNull(item.index) ?: return@mapNotNull null
             val top = item.offset + info.beforeContentPadding + scene.gapPx(row.key) +
                 scene.landscapePreXlDrawOffsetPx(item.index, currentCarouselRows) +
                 scene.fixedFollowerOffsetForIndex(item.index) + scene.previewReturnOffsetForIndex(item.index) +
                 scene.continuousLandingOffsetPx(row.key)
-            val height = item.size - scene.gapPx(row.key)
-            if (top + height <= 0f || top >= info.viewportSize.height) null
-            else item.index to top
+            item.index to top
         }
-        val anchor = visible.minByOrNull { kotlin.math.abs(it.second) } ?: return null
+        // Pick a visible anchor, but retain offsets for every measured item.
+        // An XL just outside the viewport can become visible immediately
+        // when the following row's 507px hero spacer is removed.
+        val anchor = measured.filter { (index, top) ->
+            val item = info.visibleItemsInfo.first { it.index == index }
+            val height = item.size - scene.gapPx(currentCarouselRows[index].key)
+            top + height > 0f && top < info.viewportSize.height
+        }.minByOrNull { kotlin.math.abs(it.second) } ?: return null
         val anchorItem = info.visibleItemsInfo.firstOrNull { it.index == anchor.first } ?: return null
-        val offsets = visible.associate { (index, paintedTop) ->
+        val offsets = measured.associate { (index, paintedTop) ->
             val item = info.visibleItemsInfo.first { it.index == index }
             val removed = if (index >= anchor.first)
                 (anchor.first until index).sumOf { scene.gapPx(currentCarouselRows[it].key) }
