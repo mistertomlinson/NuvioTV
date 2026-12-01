@@ -1080,6 +1080,34 @@ internal fun Modifier.holidaySegmentedFocusBorder(
                     )
             )
 
+        val bulbDestinationOffsets =
+            mountedBulbCenters.map { center ->
+                IntOffset(
+                    (center.x - halfDrawSizePx).roundToInt(),
+                    (center.y - halfDrawSizePx).roundToInt()
+                )
+            }
+
+        val bulbSourceOffsets =
+            List(HOLIDAY_BULB_COLOR_COUNT) { colorIndex ->
+                IntOffset(colorIndex * HOLIDAY_BULB_SPRITE_SIZE, 0)
+            }
+
+        val bulbSourceSize =
+            IntSize(
+                HOLIDAY_BULB_SPRITE_SIZE,
+                HOLIDAY_BULB_SPRITE_SIZE
+            )
+
+        val bulbDestinationSize =
+            IntSize(drawSizePx, drawSizePx)
+
+        val baseAlphaByColor =
+            FloatArray(HOLIDAY_BULB_COLOR_COUNT)
+
+        val boostAlphaByColor =
+            FloatArray(HOLIDAY_BULB_COLOR_COUNT)
+
         onDrawWithContent {
             drawContent()
 
@@ -1106,28 +1134,16 @@ internal fun Modifier.holidaySegmentedFocusBorder(
                 style = wireHighlightStyle
             )
 
-            mountedBulbCenters.forEachIndexed { index, center ->
-                val colorIndex =
-                    index % HOLIDAY_BULB_COLOR_COUNT
+            val phase = pulsePhase
 
-                /*
-                 * Only brightness changes. The approved bulb/core/halo sprite
-                 * remains completely unchanged.
-                 *
-                 * Adjacent color families overlap through the handoff, so the
-                 * sequence breathes rather than blinks.
-                 */
+            for (colorIndex in 0 until HOLIDAY_BULB_COLOR_COUNT) {
                 val rawDistance =
-                    abs(
-                        pulsePhase -
-                            colorIndex.toFloat()
-                    )
+                    abs(phase - colorIndex.toFloat())
 
                 val wrappedDistance =
                     minOf(
                         rawDistance,
-                        HOLIDAY_BULB_COLOR_COUNT.toFloat() -
-                            rawDistance
+                        HOLIDAY_BULB_COLOR_COUNT.toFloat() - rawDistance
                     )
 
                 val influence =
@@ -1135,58 +1151,30 @@ internal fun Modifier.holidaySegmentedFocusBorder(
                         0f
                     } else {
                         val x =
-                            (1f - wrappedDistance)
-                                .coerceIn(0f, 1f)
+                            (1f - wrappedDistance).coerceIn(0f, 1f)
 
                         x * x * (3f - 2f * x)
                     }
 
-                /*
-                 * Approved TV tuning:
-                 *
-                 * Resting bulbs stay at 65% brightness. At full influence the
-                 * base sprite reaches 100%, then receives the same 38% cached
-                 * glow boost used by the approved bright state.
-                 */
-                val baseAlpha =
-                    0.65f +
-                        0.35f *
-                            influence
+                // Preserve approved 65% resting brightness and glow.
+                baseAlphaByColor[colorIndex] =
+                    0.65f + 0.35f * influence
 
-                val boostAlpha =
-                    HOLIDAY_BULB_BOOST_ALPHA *
-                        influence
+                boostAlphaByColor[colorIndex] =
+                    HOLIDAY_BULB_BOOST_ALPHA * influence
+            }
 
-                val srcOffset =
-                    IntOffset(
-                        colorIndex *
-                            HOLIDAY_BULB_SPRITE_SIZE,
-                        0
-                    )
+            for (index in bulbDestinationOffsets.indices) {
+                val colorIndex =
+                    index % HOLIDAY_BULB_COLOR_COUNT
 
-                val srcSize =
-                    IntSize(
-                        HOLIDAY_BULB_SPRITE_SIZE,
-                        HOLIDAY_BULB_SPRITE_SIZE
-                    )
+                val baseAlpha = baseAlphaByColor[colorIndex]
+                val boostAlpha = boostAlphaByColor[colorIndex]
 
-                val dstOffset =
-                    IntOffset(
-                        (
-                            center.x -
-                                halfDrawSizePx
-                            ).roundToInt(),
-                        (
-                            center.y -
-                                halfDrawSizePx
-                            ).roundToInt()
-                    )
-
-                val dstSize =
-                    IntSize(
-                        drawSizePx,
-                        drawSizePx
-                    )
+                val srcOffset = bulbSourceOffsets[colorIndex]
+                val srcSize = bulbSourceSize
+                val dstOffset = bulbDestinationOffsets[index]
+                val dstSize = bulbDestinationSize
 
                 drawImage(
                     image = atlas,

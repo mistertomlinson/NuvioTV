@@ -76,6 +76,7 @@ class YoutubeChunkedDataSourceFactory(
 
         override fun open(dataSpec: DataSpec): Long {
             val uri = dataSpec.uri
+            currentUri = uri
             val host = uri.host.orEmpty()
             isYouTubeStream = host.contains("googlevideo.com")
 
@@ -90,6 +91,20 @@ class YoutubeChunkedDataSourceFactory(
             streamContentLength = uri.getQueryParameter("clen")
                 ?.toLongOrNull()
                 ?.takeIf { it > 0 }
+
+            streamContentLength?.let { contentLength ->
+                val remaining =
+                    (contentLength - dataSpec.position).coerceAtLeast(0L)
+
+                totalContentLength =
+                    if (totalContentLength == C.LENGTH_UNSET.toLong()) {
+                        remaining
+                    } else {
+                        minOf(totalContentLength, remaining)
+                    }
+            }
+
+            if (totalContentLength == 0L) return 0L
 
             return openNextChunk()
         }
@@ -132,49 +147,102 @@ class YoutubeChunkedDataSourceFactory(
                     useSmallAudioChunks = true
                     return openNextChunk()
                 }
+                Log.w(
+                    TAG,
+                    "Terminal chunk rejection: status=${e.responseCode} " +
+                        "mime=$mime range=$currentChunkStart-$currentChunkEnd"
+                )
                 throw e
             }
+
+            if (currentChunkStart > 0L && upstream.responseCode == 200) {
+                throw java.io.IOException(
+                    "Server ignored a nonzero byte range"
+                )
+            }
+
             return if (totalContentLength != C.LENGTH_UNSET.toLong()) totalContentLength else C.LENGTH_UNSET.toLong()
         }
 
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        override fun read(
+            buffer: ByteArray,
+            offset: Int,
+            length: Int
+        ): Int {
             if (!isYouTubeStream) {
                 return upstream.read(buffer, offset, length)
             }
 
-            val bytesRead = upstream.read(buffer, offset, length)
-            if (bytesRead == C.RESULT_END_OF_INPUT) {
-                // Current chunk exhausted — open the next one
-                val chunkBytesReceived = bytesReadInChunk
-                upstream.close()
+            if (length == 0) return 0
 
-                // If this chunk returned fewer bytes than requested, the stream is done
-                if (chunkBytesReceived < (currentChunkEnd - currentChunkStart + 1)) {
+            while (true) {
+                if (totalContentLength == 0L) {
                     return C.RESULT_END_OF_INPUT
                 }
 
-                currentChunkStart += chunkBytesReceived
-                if (streamContentLength?.let { currentChunkStart >= it } == true) {
-                    return C.RESULT_END_OF_INPUT
-                }
-                if (totalContentLength != C.LENGTH_UNSET.toLong()) {
-                    totalContentLength -= chunkBytesReceived
-                    if (totalContentLength <= 0) {
+                val expectedChunkBytes =
+                    currentChunkEnd - currentChunkStart + 1L
+
+                val remainingChunkBytes =
+                    expectedChunkBytes - bytesReadInChunk
+
+                if (remainingChunkBytes <= 0L) {
+                    upstream.close()
+
+                    currentChunkStart += bytesReadInChunk
+
+                    if (totalContentLength != C.LENGTH_UNSET.toLong()) {
+                        totalContentLength -= bytesReadInChunk
+                        if (totalContentLength <= 0L) {
+                            totalContentLength = 0L
+                            return C.RESULT_END_OF_INPUT
+                        }
+                    }
+
+                    if (
+                        streamContentLength?.let {
+                            currentChunkStart >= it
+                        } == true
+                    ) {
                         return C.RESULT_END_OF_INPUT
                     }
-                }
 
-                return try {
+                    // A rejected request is an error, not successful EOF.
                     openNextChunk()
-                    upstream.read(buffer, offset, length)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to open next chunk at $currentChunkStart: ${e.message}")
-                    C.RESULT_END_OF_INPUT
+                    continue
                 }
-            }
 
-            bytesReadInChunk += bytesRead
-            return bytesRead
+                val requestedBytes =
+                    minOf(
+                        length.toLong(),
+                        remainingChunkBytes
+                    ).toInt()
+
+                val received =
+                    upstream.read(
+                        buffer,
+                        offset,
+                        requestedBytes
+                    )
+
+                if (received == C.RESULT_END_OF_INPUT) {
+                    if (
+                        totalContentLength !=
+                            C.LENGTH_UNSET.toLong()
+                    ) {
+                        throw java.io.EOFException(
+                            "Premature end of YouTube chunk"
+                        )
+                    }
+
+                    return C.RESULT_END_OF_INPUT
+                }
+
+                // Includes the first read after every chunk transition.
+                bytesReadInChunk += received
+
+                return received
+            }
         }
 
         override fun getUri(): Uri? = upstream.uri ?: currentUri

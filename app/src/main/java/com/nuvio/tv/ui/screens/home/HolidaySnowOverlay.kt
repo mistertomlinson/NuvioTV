@@ -1169,80 +1169,240 @@ private class SeasonalSnowSurfaceView(
         }
     }
 
+    private data class CachedSnowParticleGeometry(
+        val velocityY: Float,
+        val windVelocityX: Float,
+        val swayScale: Float,
+        val swayAngularVelocity: Float,
+        val steadyAlpha: Float,
+        val spriteWidth: Float,
+        val spriteHeight: Float,
+        val conservativeDrawRadius: Float,
+        val fixedRotationDegrees: Float,
+        val sourceRect: Rect
+    )
+
+    // Owned exclusively by the dedicated snow render thread.
+    private var cachedSnowGeometryConfig: SeasonalEffectsConfig? = null
+    private var cachedSnowGeometryHeight = -1
+
+    private var cachedSnowGeometry =
+        emptyArray<CachedSnowParticleGeometry>()
+
+    private fun snowGeometry(
+        config: SeasonalEffectsConfig,
+        surfaceHeight: Int
+    ): Array<CachedSnowParticleGeometry> {
+        if (
+            cachedSnowGeometryConfig == config &&
+            cachedSnowGeometryHeight == surfaceHeight
+        ) {
+            return cachedSnowGeometry
+        }
+
+        val scale1080 = surfaceHeight / 1080f
+
+        val windPxPerSecond =
+            config.wind.pixelsPerSecondAt1080p * scale1080
+
+        val fallMultiplier = config.snowfallSpeed.multiplier
+        val opacityMultiplier = config.opacity.multiplier
+        val layerCount = config.depthLayers.coerceIn(1, 3)
+
+        val count =
+            config.particleCount.coerceIn(1, MAX_SNOW_PARTICLES)
+
+        cachedSnowGeometry = Array(count) { index ->
+            val particle = snowParticles[index]
+            val depth = snowDepth(particle, layerCount)
+
+            val radiusAt1080 =
+                snowVisualRadiusAt1080(particle, config, depth)
+
+            val depthFraction =
+                snowVisualDepthFraction(radiusAt1080)
+
+            val fallPxPerSecondAt1080 =
+                snowFallPxPerSecondAt1080(radiusAt1080)
+
+            val velocityY =
+                fallPxPerSecondAt1080 *
+                    fallMultiplier *
+                    scale1080
+
+            val radius = radiusAt1080 * scale1080
+
+            val baseAlpha =
+                0.34f + particle.alphaSeed * 0.44f
+
+            val steadyAlpha = (
+                baseAlpha *
+                    opacityMultiplier *
+                    (0.78f + depth * 0.20f)
+                ).coerceIn(0.10f, 0.96f)
+
+            val spriteDrawSize =
+                (radius * 5.6f).coerceAtLeast(5f)
+
+            val motionAspectRatio =
+                SNOW_MIN_MOTION_ASPECT_RATIO +
+                    (SNOW_MAX_MOTION_ASPECT_RATIO -
+                        SNOW_MIN_MOTION_ASPECT_RATIO) *
+                    depthFraction
+
+            val areaPreservingScale = sqrt(motionAspectRatio)
+
+            val sourceX =
+                (particle.spriteIndex % SNOW_SPRITE_COLUMNS) *
+                    SNOW_SPRITE_SIZE
+
+            val sourceY =
+                (particle.spriteIndex / SNOW_SPRITE_COLUMNS) *
+                    SNOW_SPRITE_SIZE
+
+            val spriteWidth =
+                spriteDrawSize / areaPreservingScale
+
+            val spriteHeight =
+                spriteDrawSize * areaPreservingScale
+
+            val windVelocityX =
+                windPxPerSecond * depth
+
+            val fixedRotationDegrees = (
+                atan2(
+                    velocityY.toDouble(),
+                    windVelocityX.toDouble()
+                ) *
+                    180.0 / PI - 90.0
+                ).toFloat()
+
+            CachedSnowParticleGeometry(
+                velocityY = velocityY,
+                windVelocityX = windVelocityX,
+                swayScale = 0.72f + particle.depthSeed * 0.56f,
+                swayAngularVelocity =
+                    particle.swayFrequency * 2f * PI.toFloat(),
+                steadyAlpha = steadyAlpha,
+                spriteWidth = spriteWidth,
+                spriteHeight = spriteHeight,
+
+                // Overestimate the rotated bounding box and leave
+                // additional room for texture filtering.
+                conservativeDrawRadius =
+                    (spriteWidth + spriteHeight) * 0.5f + 2f,
+
+                fixedRotationDegrees = fixedRotationDegrees,
+
+                sourceRect = Rect(
+                    sourceX,
+                    sourceY,
+                    sourceX + SNOW_SPRITE_SIZE,
+                    sourceY + SNOW_SPRITE_SIZE
+                )
+            )
+        }
+
+        cachedSnowGeometryConfig = config
+        cachedSnowGeometryHeight = surfaceHeight
+
+        return cachedSnowGeometry
+    }
+
     private fun drawSnowParticles(
         canvas: Canvas,
         state: SeasonalSnowState,
         config: SeasonalEffectsConfig,
         presentationAlpha: Float
     ) {
-        val seconds = state.simulationNanos / NANOS_PER_SECOND
-        val scale1080 = height / 1080f
-        val windPxPerSecond = config.wind.pixelsPerSecondAt1080p * scale1080
-        val swayAmplitude = config.sway.amplitudeAt1080p * scale1080
-        val fallMultiplier = config.snowfallSpeed.multiplier
-        val opacityMultiplier = config.opacity.multiplier
+        val seconds =
+            state.simulationNanos / NANOS_PER_SECOND
+
+        val surfaceHeight = height
+        val surfaceWidth = width
+        val scale1080 = surfaceHeight / 1080f
+
+        val swayAmplitude =
+            config.sway.amplitudeAt1080p * scale1080
+
         val margin = 12f * scale1080
-        val travelHeight = height + margin * 2f
-        val layerCount = config.depthLayers.coerceIn(1, 3)
-        val effectiveCount = config.particleCount.coerceIn(1, MAX_SNOW_PARTICLES)
+        val travelHeight = surfaceHeight + margin * 2f
 
         val startupOpacity = when (config.startupMode) {
             SnowStartupMode.SOFT_FADE_IN -> {
                 val t = (seconds / SOFT_FADE_DURATION_SECONDS)
                     .coerceIn(0.0, 1.0)
                     .toFloat()
+
                 t * t * (3f - 2f * t)
             }
             else -> 1f
         }
 
-        if (startupOpacity <= 0f && config.startupMode == SnowStartupMode.SOFT_FADE_IN) {
+        if (
+            startupOpacity <= 0f &&
+            config.startupMode == SnowStartupMode.SOFT_FADE_IN
+        ) {
             return
         }
 
         val atlas = snowSpriteAtlas
+        val geometry = snowGeometry(config, surfaceHeight)
 
-        for (index in 0 until effectiveCount) {
+        val fallInFromTop =
+            config.startupMode == SnowStartupMode.FALL_IN_FROM_TOP
+
+        for (index in geometry.indices) {
             val particle = snowParticles[index]
-            val depth = snowDepth(particle, layerCount)
-            val radiusAt1080 = snowVisualRadiusAt1080(particle, config, depth)
-            val depthFraction = snowVisualDepthFraction(radiusAt1080)
-            val fallPxPerSecondAt1080 = snowFallPxPerSecondAt1080(radiusAt1080)
+            val cached = geometry[index]
 
-            val motionSeconds = if (
-                config.startupMode == SnowStartupMode.FALL_IN_FROM_TOP
-            ) {
+            val motionSeconds = if (fallInFromTop) {
                 val spawnDelaySeconds =
-                    particle.ySeed.toDouble() * FALL_IN_SPAWN_WINDOW_SECONDS
+                    particle.ySeed.toDouble() *
+                        FALL_IN_SPAWN_WINDOW_SECONDS
+
                 if (seconds < spawnDelaySeconds) continue
+
                 seconds - spawnDelaySeconds
             } else {
                 seconds
             }
 
-            val velocityY =
-                fallPxPerSecondAt1080 *
-                    fallMultiplier *
-                    scale1080
-            val yTravel =
-                motionSeconds *
-                    velocityY
+            val velocityY = cached.velocityY
 
-            val y = if (config.startupMode == SnowStartupMode.FALL_IN_FROM_TOP) {
+            val yTravel =
+                motionSeconds * velocityY
+
+            val y = if (fallInFromTop) {
                 (yTravel.toFloat() % travelHeight) - margin
             } else {
                 (particle.ySeed * travelHeight + yTravel).toFloat() %
                     travelHeight - margin
             }
 
-            val windVelocityX = windPxPerSecond * depth
-            val directionalWind = motionSeconds * windVelocityX
-            val swayScale = 0.72f + particle.depthSeed * 0.56f
+            // Skip only flakes whose entire rotated sprite
+            // is safely beyond the visible surface.
+            val drawRadius = cached.conservativeDrawRadius
+
+            if (
+                y + drawRadius < 0f ||
+                y - drawRadius > surfaceHeight.toFloat()
+            ) continue
+
+            val windVelocityX = cached.windVelocityX
+
+            val directionalWind =
+                motionSeconds * windVelocityX
+
+            val swayScale = cached.swayScale
+
             val swayAngularVelocity =
-                particle.swayFrequency * 2f * PI.toFloat()
+                cached.swayAngularVelocity
+
             val swayPhase =
                 motionSeconds * swayAngularVelocity +
                     particle.phase
+
             val sway = if (swayAmplitude == 0f) {
                 0f
             } else {
@@ -1250,6 +1410,7 @@ private class SeasonalSnowSurfaceView(
                     swayAmplitude *
                     swayScale
             }
+
             val swayVelocityX = if (swayAmplitude == 0f) {
                 0f
             } else {
@@ -1259,72 +1420,72 @@ private class SeasonalSnowSurfaceView(
                     swayScale
             }
 
-            var x = particle.xSeed * width + directionalWind.toFloat() + sway
-            x %= width.toFloat()
-            if (x < 0f) x += width.toFloat()
+            var x =
+                particle.xSeed * surfaceWidth +
+                    directionalWind.toFloat() +
+                    sway
 
-            val radius = radiusAt1080 * scale1080
-            val baseAlpha = 0.34f + particle.alphaSeed * 0.44f
-            val steadyAlpha = (
-                baseAlpha * opacityMultiplier * (0.78f + depth * 0.20f)
-                ).coerceIn(0.10f, 0.96f)
+            x %= surfaceWidth.toFloat()
+            if (x < 0f) x += surfaceWidth.toFloat()
+
+            if (
+                x + drawRadius < 0f ||
+                x - drawRadius > surfaceWidth.toFloat()
+            ) continue
+
             val alpha =
-                steadyAlpha *
+                cached.steadyAlpha *
                     startupOpacity *
                     presentationAlpha
-            val spriteDrawSize = (radius * 5.6f).coerceAtLeast(5f)
 
-            /*
-             * Preserve approximately the same sprite area while stretching its
-             * long axis with apparent depth. Rotating that axis into the actual
-             * velocity vector makes wind and sway read as motion rather than a
-             * vertical oval pasted onto a diagonal trajectory.
-             */
-            val motionAspectRatio =
-                SNOW_MIN_MOTION_ASPECT_RATIO +
-                    (SNOW_MAX_MOTION_ASPECT_RATIO -
-                        SNOW_MIN_MOTION_ASPECT_RATIO) *
-                    depthFraction
-            val areaPreservingScale = sqrt(motionAspectRatio)
-            val spriteWidth = spriteDrawSize / areaPreservingScale
-            val spriteHeight = spriteDrawSize * areaPreservingScale
+            val paintAlpha =
+                (alpha * 255f).roundToInt().coerceIn(0, 255)
+
+            // These pixels would already be fully transparent.
+            if (paintAlpha == 0) continue
+
+            val spriteWidth = cached.spriteWidth
+            val spriteHeight = cached.spriteHeight
+
             val velocityX = windVelocityX + swayVelocityX
+
             val travelRotationDegrees =
-                (
-                    atan2(
-                        velocityY.toDouble(),
-                        velocityX.toDouble()
-                    ) *
-                        180.0 /
-                        PI -
-                        90.0
-                    ).toFloat()
+                if (swayAmplitude == 0f) {
+                    cached.fixedRotationDegrees
+                } else {
+                    (
+                        atan2(
+                            velocityY.toDouble(),
+                            velocityX.toDouble()
+                        ) *
+                            180.0 / PI - 90.0
+                        ).toFloat()
+                }
 
-            val sprite = particle.spriteIndex
-            val sourceX = (sprite % SNOW_SPRITE_COLUMNS) * SNOW_SPRITE_SIZE
-            val sourceY = (sprite / SNOW_SPRITE_COLUMNS) * SNOW_SPRITE_SIZE
-
-            srcRect.set(
-                sourceX,
-                sourceY,
-                sourceX + SNOW_SPRITE_SIZE,
-                sourceY + SNOW_SPRITE_SIZE
-            )
             dstRect.set(
                 x - spriteWidth * 0.5f,
                 y - spriteHeight * 0.5f,
                 x + spriteWidth * 0.5f,
                 y + spriteHeight * 0.5f
             )
-            spritePaint.alpha = (alpha * 255f).roundToInt().coerceIn(0, 255)
+
+            spritePaint.alpha = paintAlpha
 
             val saveCount = canvas.save()
+
             canvas.rotate(
                 travelRotationDegrees,
                 x,
                 y
             )
-            canvas.drawBitmap(atlas, srcRect, dstRect, spritePaint)
+
+            canvas.drawBitmap(
+                atlas,
+                cached.sourceRect,
+                dstRect,
+                spritePaint
+            )
+
             canvas.restoreToCount(saveCount)
         }
     }

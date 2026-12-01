@@ -586,8 +586,9 @@ internal fun ModernXlRowSection(
                     }
             ) {
                 // Previous portraits share the right runway's motion clock.
-                // Restrict drawing to the existing left gutter, and keep the
-                // featured card, rank and metadata anchors unchanged.
+                // Allow them to emerge from the featured card's actual edge.
+                // Resting gap and rank clearance remain positioning rules,
+                // not clipping boundaries during horizontal travel.
                 val precedingFeaturedIndex =
                     if (jumping)
                         jumpFirstPortrait.coerceIn(0, row.items.lastIndex)
@@ -609,8 +610,8 @@ internal fun ModernXlRowSection(
                             .zIndex(-2f)
                             .drawWithContent {
                                 clipRect(
-                                    right = precedingRight.dp.toPx()
-                                        .coerceAtMost(size.width)
+                                    right = rankTrack.featuredLeft.dp.toPx()
+                                        .coerceIn(0f, size.width)
                                 ) {
                                     this@drawWithContent.drawContent()
                                 }

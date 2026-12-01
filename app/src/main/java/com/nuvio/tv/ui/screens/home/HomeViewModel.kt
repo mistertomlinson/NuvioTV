@@ -2524,6 +2524,36 @@ class HomeViewModel @Inject constructor(
         _focusState.value = nextState
     }
 
+    fun onTrailerPlaybackFailed(
+        videoUrl: String,
+        audioUrl: String?,
+        rejectedStreamUrl: String?
+    ) {
+        trailerService.invalidatePlaybackSource(
+            videoUrl,
+            audioUrl,
+            rejectedStreamUrl
+        )
+
+        val failedIds = trailerPreviewUrlsState.entries
+            .filter { (id, url) ->
+                url == videoUrl ||
+                    (
+                        !audioUrl.isNullOrBlank() &&
+                            trailerPreviewAudioUrlsState[id] == audioUrl
+                    )
+            }
+            .map { it.key }
+
+        failedIds.forEach { id ->
+            trailerPreviewUrlsState.remove(id)
+            trailerPreviewAudioUrlsState.remove(id)
+        }
+
+        // Do not permanently mark the title as having no trailer.
+        // A later intentional revisit can perform fresh resolution.
+    }
+
     fun clearTrailerUrlCacheIfStale(backgroundedAtMs: Long) {
         val staleThresholdMs = 5 * 60 * 60 * 1000L // 5 hours
         if (backgroundedAtMs > 0 && System.currentTimeMillis() - backgroundedAtMs >= staleThresholdMs) {

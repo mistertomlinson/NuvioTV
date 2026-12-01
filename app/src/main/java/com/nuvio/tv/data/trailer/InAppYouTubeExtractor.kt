@@ -5,6 +5,12 @@ import android.util.Log
 import com.google.gson.Gson
 import com.nuvio.tv.BuildConfig
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -153,6 +159,83 @@ private val CLIENTS = listOf(
 @Singleton
 class InAppYouTubeExtractor @Inject constructor() {
     private val gson = Gson()
+
+    private val rejectedFormatsLock = Any()
+
+    private val rejectedFormats =
+        LinkedHashMap<Pair<String, Int>, Long>()
+
+    private val rejectedFormatTtlNanos =
+        java.util.concurrent.TimeUnit.MINUTES.toNanos(30)
+
+    private fun normalizedItag(value: String): Int? =
+        value.toDoubleOrNull()
+            ?.takeIf { it > 0 && it == it.toInt().toDouble() }
+            ?.toInt()
+
+    private fun pruneRejectedFormats(now: Long) {
+        rejectedFormats.entries.removeAll {
+            now - it.value >= rejectedFormatTtlNanos
+        }
+    }
+
+    internal fun recordRejectedFormat(
+        videoId: String,
+        failedUrl: String
+    ) {
+        if (!VIDEO_ID_REGEX.matches(videoId)) return
+
+        val uri = runCatching {
+            Uri.parse(failedUrl)
+        }.getOrNull() ?: return
+
+        val host = uri.host.orEmpty().lowercase()
+
+        if (
+            host != "googlevideo.com" &&
+            !host.endsWith(".googlevideo.com")
+        ) return
+
+        val itag =
+            uri.getQueryParameter("itag")
+                ?.let(::normalizedItag)
+                ?: return
+
+        val now = System.nanoTime()
+
+        synchronized(rejectedFormatsLock) {
+            pruneRejectedFormats(now)
+
+            val key = videoId to itag
+
+            rejectedFormats.remove(key)
+            rejectedFormats[key] = now
+
+            while (rejectedFormats.size > 128) {
+                val oldest =
+                    rejectedFormats.keys.firstOrNull()
+                        ?: break
+
+                rejectedFormats.remove(oldest)
+            }
+        }
+
+        Log.w(
+            TAG,
+            "Recorded rejected format itag=$itag " +
+                "video=***${videoId.takeLast(4)}"
+        )
+    }
+
+    private fun rejectedItagsFor(videoId: String): Set<Int> =
+        synchronized(rejectedFormatsLock) {
+            pruneRejectedFormats(System.nanoTime())
+
+            rejectedFormats.keys
+                .filter { it.first == videoId }
+                .map { it.second }
+                .toSet()
+        }
 
     // Allows deterministic network tests without altering production requests.
     private var testHttpClient: OkHttpClient? = null
@@ -339,6 +422,19 @@ class InAppYouTubeExtractor @Inject constructor() {
     ): TrailerPlaybackSource? {
         val videoId = extractVideoId(youtubeUrl) ?: return null
 
+        val rejectedItags = rejectedItagsFor(videoId)
+
+        fun formatAllowed(candidate: StreamCandidate): Boolean =
+            normalizedItag(candidate.itag) !in rejectedItags
+
+        if (rejectedItags.isNotEmpty()) {
+            Log.d(
+                TAG,
+                "Failure-aware selection: excluding itags=$rejectedItags " +
+                    "video=***${videoId.takeLast(4)}"
+            )
+        }
+
         val config = ensureWatchConfig(forceRefresh = forceRefreshConfig)
         Log.d(
             TAG,
@@ -351,6 +447,13 @@ class InAppYouTubeExtractor @Inject constructor() {
         val manifestUrls = mutableListOf<Triple<String, Int, String>>()
         val failedAdaptiveVideoUrls = mutableSetOf<String>()
         val failedAdaptiveAudioUrls = mutableSetOf<String>()
+
+        val rejectedPreflightAudioItags = mutableSetOf<String>()
+        val rejectedPreflightVideoItags = mutableSetOf<String>()
+
+        // Local to this extraction; never repeatedly validate the
+        // same healthy video when considering alternative audio.
+        val preflightResults = mutableMapOf<String, Boolean>()
         val pendingClients = CLIENTS.iterator()
 
         var loginRequiredCount = 0
@@ -500,7 +603,11 @@ class InAppYouTubeExtractor @Inject constructor() {
         }
 
         fun selectableVideoCandidates(): List<StreamCandidate> {
-            val remaining = adaptiveVideo.filter { it.url !in failedAdaptiveVideoUrls }
+            val remaining = adaptiveVideo.filter {
+                it.url !in failedAdaptiveVideoUrls &&
+                    it.itag !in rejectedPreflightVideoItags &&
+                    formatAllowed(it)
+            }
             val decodable = remaining.filter { isDecodableByDevice(it.codecs) }
 
             if (decodable.size != remaining.size) {
@@ -586,7 +693,11 @@ class InAppYouTubeExtractor @Inject constructor() {
 
         fun chooseBestAudio(): StreamCandidate? =
             pickBestForClient(
-                adaptiveAudio.filter { it.url !in failedAdaptiveAudioUrls },
+                adaptiveAudio.filter {
+                    it.url !in failedAdaptiveAudioUrls &&
+                        it.itag !in rejectedPreflightAudioItags &&
+                        formatAllowed(it)
+                },
                 PREFERRED_SEPARATE_CLIENT
             )
 
@@ -603,7 +714,8 @@ class InAppYouTubeExtractor @Inject constructor() {
                     TAG,
                     "SELECTED video itag=${bestVideo.itag} " +
                         "h=${bestVideo.height} codecs=${bestVideo.codecs} " +
-                        "client=${bestVideo.client} | audio itag=${bestAudio.itag}"
+                        "client=${bestVideo.client} | audio itag=${bestAudio.itag} " +
+                        "audioClient=${bestAudio.client}"
                 )
 
                 val resolvedVideo = resolveReachableUrl(bestVideo.url)
@@ -615,6 +727,58 @@ class InAppYouTubeExtractor @Inject constructor() {
                 val resolvedAudio = resolveReachableUrl(bestAudio.url)
                 if (resolvedAudio == null) {
                     failedAdaptiveAudioUrls += bestAudio.url
+                    continue
+                }
+
+                // Validate both streams concurrently, before
+                // handing either URL to the player.
+                val (videoAccepted, audioAccepted) = coroutineScope {
+                    val videoValidation = async {
+                        preflightResults[resolvedVideo]
+                            ?: validateTrailerRanges(
+                                resolvedVideo,
+                                audio = false
+                            )
+                    }
+
+                    val audioValidation = async {
+                        preflightResults[resolvedAudio]
+                            ?: validateTrailerRanges(
+                                resolvedAudio,
+                                audio = true
+                            )
+                    }
+
+                    videoValidation.await() to
+                        audioValidation.await()
+                }
+
+                preflightResults[resolvedVideo] = videoAccepted
+                preflightResults[resolvedAudio] = audioAccepted
+
+                if (!videoAccepted) {
+                    failedAdaptiveVideoUrls += bestVideo.url
+                    rejectedPreflightVideoItags += bestVideo.itag
+
+                    Log.w(
+                        TAG,
+                        "Preflight rejected video itag=${bestVideo.itag}"
+                    )
+                }
+
+                if (!audioAccepted) {
+                    failedAdaptiveAudioUrls += bestAudio.url
+                    rejectedPreflightAudioItags += bestAudio.itag
+
+                    Log.w(
+                        TAG,
+                        "Preflight rejected audio itag=${bestAudio.itag}"
+                    )
+                }
+
+                if (!videoAccepted || !audioAccepted) {
+                    // Resolve a different format of this same video
+                    // before playback ever begins.
                     continue
                 }
 
@@ -722,11 +886,14 @@ class InAppYouTubeExtractor @Inject constructor() {
         }
 
         // Last resort: combined progressive source.
+        val allowedProgressive =
+            progressive.filter { formatAllowed(it) }
+
         val bestProgressive =
             sortCandidates(
-                progressive
+                allowedProgressive
                     .filter { isDecodableByDevice(it.codecs) }
-                    .ifEmpty { progressive }
+                    .ifEmpty { allowedProgressive }
             ).firstOrNull()
 
         val resolvedProgressive =
@@ -1106,43 +1273,215 @@ class InAppYouTubeExtractor @Inject constructor() {
             return if (isUrlReachable(candidates[0])) candidates[0] else null
         }
 
-        val result = CompletableDeferred<String>()
-        val probeScope = CoroutineScope(Dispatchers.IO)
-        candidates.forEach { candidate ->
-            probeScope.launch {
-                val reachable = isUrlReachable(candidate)
-                if (reachable) result.complete(candidate)
+        return coroutineScope {
+            val result = CompletableDeferred<String?>()
+
+            val remaining =
+                java.util.concurrent.atomic.AtomicInteger(
+                    candidates.size
+                )
+
+            val jobs = candidates.map { candidate ->
+                launch {
+                    try {
+                        if (isUrlReachable(candidate)) {
+                            result.complete(candidate)
+                        }
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) {
+                            result.complete(null)
+                        }
+                    }
+                }
+            }
+
+            try {
+                withTimeoutOrNull(2_000L) {
+                    result.await()
+                }
+            } finally {
+                jobs.forEach { it.cancel() }
             }
         }
-        return try {
-            withTimeoutOrNull(2_000L) { result.await() }
-        } finally {
-            probeScope.cancel()
-        }
     }
+
+    // A singleton extractor shares this limit across all
+    // simultaneous trailer-resolution callers.
+    private val probePermits = Semaphore(3)
 
     private val probeClient by lazy {
         OkHttpClient.Builder()
             .dns(com.nuvio.tv.core.network.IPv4FirstDns())
             .connectTimeout(2, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.SECONDS)
+            .callTimeout(2, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
-    private fun isUrlReachable(url: String): Boolean {
-        return runCatching {
-            val request = Request.Builder()
-                .url(url)
-                .get()
-                .headers(buildHeaders(DEFAULT_HEADERS))
-                .header("Range", "bytes=0-0")
-                .build()
-            probeClient.newCall(request).execute().use { response ->
-                response.code == 200 || response.code == 206
+    private enum class ProbeVerdict {
+        ACCEPTED,
+        REJECTED,
+        INCONCLUSIVE
+    }
+
+    private suspend fun probeRange(
+        url: String,
+        range: TrailerProbeRange,
+        strict: Boolean
+    ): ProbeVerdict {
+        return withTimeoutOrNull(1_500L) {
+            probePermits.withPermit {
+                suspendCancellableCoroutine<ProbeVerdict> { continuation ->
+                    val request = Request.Builder()
+                        .url(url)
+                        .get()
+                        .headers(buildHeaders(DEFAULT_HEADERS))
+                        .header("Accept-Encoding", "identity")
+                        .header(
+                            "Range",
+                            "bytes=${range.start}-${range.endInclusive}"
+                        )
+                        .build()
+
+                    val call = probeClient.newCall(request)
+
+                    continuation.invokeOnCancellation {
+                        call.cancel()
+                    }
+
+                    call.enqueue(
+                        object : okhttp3.Callback {
+                            override fun onFailure(
+                                call: okhttp3.Call,
+                                e: java.io.IOException
+                            ) {
+                                if (continuation.isActive) {
+                                    continuation.resume(
+                                        ProbeVerdict.INCONCLUSIVE
+                                    )
+                                }
+                            }
+
+                            override fun onResponse(
+                                call: okhttp3.Call,
+                                response: okhttp3.Response
+                            ) {
+                                val verdict = response.use {
+                                    when {
+                                        it.code == 403 ||
+                                            it.code == 416 ->
+                                            ProbeVerdict.REJECTED
+
+                                        !strict &&
+                                            (
+                                                it.code == 200 ||
+                                                it.code == 206
+                                            ) ->
+                                            ProbeVerdict.ACCEPTED
+
+                                        it.code == 206 ->
+                                            if (
+                                                trailerContentRangeMatches(
+                                                    it.header("Content-Range"),
+                                                    range
+                                                )
+                                            ) {
+                                                ProbeVerdict.ACCEPTED
+                                            } else {
+                                                ProbeVerdict.REJECTED
+                                            }
+
+                                        strict && it.code == 200 ->
+                                            ProbeVerdict.REJECTED
+
+                                        else ->
+                                            ProbeVerdict.INCONCLUSIVE
+                                    }
+                                }
+
+                                if (continuation.isActive) {
+                                    continuation.resume(verdict)
+                                }
+                            }
+                        }
+                    )
+                }
             }
-        }.getOrDefault(false)
+        } ?: ProbeVerdict.INCONCLUSIVE
+    }
+
+    private suspend fun isUrlReachable(url: String): Boolean =
+        probeRange(
+            url,
+            TrailerProbeRange(0L, 0L),
+            strict = false
+        ) == ProbeVerdict.ACCEPTED
+
+    private suspend fun validateTrailerRanges(
+        url: String,
+        audio: Boolean
+    ): Boolean {
+        // Existing deterministic extractor tests supply their
+        // own resolver and must never make real CDN requests.
+        if (testUrlResolver != null) return true
+
+        val uri = Uri.parse(url)
+        val host = uri.host.orEmpty().lowercase()
+
+        if (
+            host != "googlevideo.com" &&
+            !host.endsWith(".googlevideo.com")
+        ) return true
+
+        val contentLength =
+            uri.getQueryParameter("clen")
+                ?.toLongOrNull()
+                ?.takeIf { it > 0L }
+                ?: return true
+
+        val ranges =
+            trailerValidationRanges(contentLength, audio)
+
+        if (ranges.isEmpty()) return true
+
+        val verdicts = coroutineScope {
+            ranges.map { range ->
+                async {
+                    probeRange(url, range, strict = true)
+                }
+            }.map { it.await() }
+        }
+
+        val rejectedIndex =
+            verdicts.indexOf(ProbeVerdict.REJECTED)
+
+        if (rejectedIndex >= 0) {
+            val rejected = ranges[rejectedIndex]
+
+            Log.w(
+                TAG,
+                "Trailer preflight rejected " +
+                    "itag=${uri.getQueryParameter("itag")} " +
+                    "range=${rejected.start}-${rejected.endInclusive}"
+            )
+
+            return false
+        }
+
+        // A transient timeout isn't proof that the format is
+        // defective. Retain the normal playback recovery path
+        // instead of blocking autoplay indefinitely.
+        Log.d(
+            TAG,
+            "Trailer preflight " +
+                "itag=${uri.getQueryParameter("itag")} " +
+                "accepted=${verdicts.count { it == ProbeVerdict.ACCEPTED }} " +
+                "inconclusive=${verdicts.count { it == ProbeVerdict.INCONCLUSIVE }}"
+        )
+
+        return true
     }
 
     private fun absolutizeUrl(baseUrl: String, maybeRelative: String): String {

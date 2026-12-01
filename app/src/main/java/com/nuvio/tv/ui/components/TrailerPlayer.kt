@@ -39,6 +39,38 @@ import com.nuvio.tv.R
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
+internal val LocalHomeTrailerFailure =
+    androidx.compose.runtime.staticCompositionLocalOf<
+        ((String, String?, String?) -> Unit)?
+    > { null }
+
+@androidx.annotation.OptIn(
+    androidx.media3.common.util.UnstableApi::class
+)
+private class TrailerLoadErrorPolicy :
+    androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
+
+    override fun getRetryDelayMsFor(
+        loadErrorInfo:
+            androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+    ): Long {
+        val rejected = generateSequence<Throwable>(
+            loadErrorInfo.exception
+        ) { it.cause }.any {
+            it is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException &&
+                it.responseCode == 403
+        }
+
+        // The DataSource has already attempted its bounded audio fallback.
+        // Do not repeatedly retry a URL the server has rejected.
+        return if (rejected) {
+            C.TIME_UNSET
+        } else {
+            super.getRetryDelayMsFor(loadErrorInfo)
+        }
+    }
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun TrailerPlayer(
@@ -68,6 +100,9 @@ fun TrailerPlayer(
     val currentTrailerUrl by rememberUpdatedState(trailerUrl)
     val currentTrailerAudioUrl by rememberUpdatedState(trailerAudioUrl)
     val currentOnEnded by rememberUpdatedState(onEnded)
+    val currentHomeTrailerFailure by rememberUpdatedState(
+        LocalHomeTrailerFailure.current
+    )
     val currentOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
     val currentOnProgressChanged by rememberUpdatedState(onProgressChanged)
     val currentOnRemoteKey by rememberUpdatedState(onRemoteKey)
@@ -132,7 +167,7 @@ fun TrailerPlayer(
         if (isPlaying && trailerUrl != null) {
             hasRenderedFirstFrame = false
             if (!trailerAudioUrl.isNullOrBlank()) {
-                val mediaSourceFactory = DefaultMediaSourceFactory(YoutubeChunkedDataSourceFactory())
+                val mediaSourceFactory = DefaultMediaSourceFactory(YoutubeChunkedDataSourceFactory()).setLoadErrorHandlingPolicy(TrailerLoadErrorPolicy())
                 val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(trailerUrl))
                 val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(trailerAudioUrl))
                 player.setMediaSource(MergingMediaSource(videoSource, audioSource))
@@ -203,6 +238,59 @@ fun TrailerPlayer(
                     "Playback error: " + error.errorCodeName + " / " + error.message,
                     error
                 )
+
+                val failedVideoUrl = currentTrailerUrl
+                val failedAudioUrl = currentTrailerAudioUrl
+                val homeFailure = currentHomeTrailerFailure
+
+                val activeMediaUrl =
+                    player.currentMediaItem
+                        ?.localConfiguration
+                        ?.uri
+                        ?.toString()
+
+                if (
+                    currentIsPlaying &&
+                    failedVideoUrl != null &&
+                    homeFailure != null &&
+                    (
+                        activeMediaUrl == null ||
+                            activeMediaUrl == failedVideoUrl
+                    )
+                ) {
+                    // Reuse the existing normal trailer-exit behavior.
+                    // Do not start a replacement trailer automatically.
+                    player.volume = 0f
+                    currentOnEnded()
+                    val rejectedRequestUrl =
+                        generateSequence<Throwable>(error) {
+                            it.cause
+                        }
+                            .filterIsInstance<
+                                androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+                            >()
+                            .firstOrNull { it.responseCode == 403 }
+                            ?.dataSpec
+                            ?.uri
+                            ?.toString()
+
+                    val rejectedStreamUrl =
+                        rejectedRequestUrl?.takeIf {
+                            it == failedVideoUrl ||
+                                it == failedAudioUrl
+                        }
+
+                    homeFailure(
+                        failedVideoUrl,
+                        failedAudioUrl,
+                        rejectedStreamUrl
+                    )
+
+                    android.util.Log.w(
+                        "TrailerPlayer",
+                        "Failed Home trailer dismissed"
+                    )
+                }
             }
         }
         val observer = LifecycleEventObserver { _, event ->
@@ -211,7 +299,7 @@ fun TrailerPlayer(
                     if (currentIsPlaying && !currentTrailerUrl.isNullOrBlank()) {
                         if (player.currentMediaItem == null) {
                             if (!currentTrailerAudioUrl.isNullOrBlank()) {
-                                val mediaSourceFactory = DefaultMediaSourceFactory(YoutubeChunkedDataSourceFactory())
+                                val mediaSourceFactory = DefaultMediaSourceFactory(YoutubeChunkedDataSourceFactory()).setLoadErrorHandlingPolicy(TrailerLoadErrorPolicy())
                                 val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(currentTrailerUrl!!))
                                 val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(currentTrailerAudioUrl!!))
                                 player.setMediaSource(MergingMediaSource(videoSource, audioSource))

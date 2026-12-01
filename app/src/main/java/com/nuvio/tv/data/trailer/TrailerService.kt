@@ -482,6 +482,56 @@ class TrailerService @Inject constructor(
         }.getOrNull()
     }
 
+    fun invalidatePlaybackSource(
+        videoUrl: String,
+        audioUrl: String?,
+        rejectedStreamUrl: String? = null
+    ) {
+        fun matches(source: TrailerPlaybackSource): Boolean =
+            source.videoUrl == videoUrl ||
+                (
+                    !audioUrl.isNullOrBlank() &&
+                        source.audioUrl == audioUrl
+                )
+
+        var removed = 0
+
+        cache.forEach { (key, source) ->
+            if (matches(source) && cache.remove(key, source)) {
+                cacheStoredAtMs.remove(key)
+                removed++
+            }
+        }
+
+        youtubeSourceCache.forEach { (key, cached) ->
+            val source = cached.playbackSource
+
+            if (matches(source)) {
+                if (
+                    rejectedStreamUrl != null &&
+                    (
+                        rejectedStreamUrl == source.videoUrl ||
+                            rejectedStreamUrl == source.audioUrl
+                    )
+                ) {
+                    inAppYouTubeExtractor.recordRejectedFormat(
+                        videoId = key,
+                        failedUrl = rejectedStreamUrl
+                    )
+                }
+
+                if (youtubeSourceCache.remove(key, cached)) {
+                    removed++
+                }
+            }
+        }
+
+        Log.d(
+            TAG,
+            "Invalidated failed trailer source: entries=$removed"
+        )
+    }
+
     fun clearCache() {
         cache.clear()
         cacheStoredAtMs.clear()

@@ -2002,6 +2002,8 @@ private fun ModernHomeRoute(
         LocalNoBackdropImage provides uiState.focusedPosterNoBackdropImage,
         LocalCarouselFocusRequester provides carouselFocusRequester,
         LocalExpandedCardTrailerPlayer provides expandedCardTrailerPlayer,
+        com.nuvio.tv.ui.components.LocalHomeTrailerFailure provides
+            viewModel::onTrailerPlaybackFailed,
         LocalPosterStatusIconStyle provides uiState.posterStatusIconStyle
     ) {
     ModernHomeContent(
