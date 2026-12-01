@@ -58,6 +58,9 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.LocalSidebarOpenRequest
+import com.nuvio.tv.LocalSidebarExpanded
+import com.nuvio.tv.LocalSidebarFocusRestoreActive
+import com.nuvio.tv.ui.components.LocalHomePopupGlassEnvironment
 import com.nuvio.tv.R
 import com.nuvio.tv.domain.model.FocusedPosterTrailerPlaybackTarget
 import com.nuvio.tv.domain.model.MetaPreview
@@ -119,7 +122,8 @@ internal fun ModernXlRowSection(
     artworkPresentation: XlArtworkPresentation? = null,
     onHeaderMeasured: (Float) -> Unit = {},
     onRowMeasured: (Dp, Dp) -> Unit = { _, _ -> },
-    navigationFrozen: Boolean = false
+    navigationFrozen: Boolean = false,
+    menuBadgeOwner: () -> Boolean = { false }
 ) {
     if (row.items.isEmpty()) return
     val configuration = LocalConfiguration.current
@@ -135,6 +139,10 @@ internal fun ModernXlRowSection(
     val selected = row.items.indexOfFirst { it.key == selectedKey }.takeIf { it >= 0 } ?: initialIndex
     val currentRow by rememberUpdatedState(row)
     val sidebarOpen = LocalSidebarOpenRequest.current
+    val menuOwnsFocus = LocalSidebarExpanded.current || LocalSidebarFocusRestoreActive.current ||
+        LocalHomePopupGlassEnvironment.current.let {
+            it.catalogOptionsVisible || it.catalogOptionsFocusRestoreActive
+        }
     val fastNavigation = LocalFastHorizontalNavigationEnabled.current
     val leftShortcut = remember(row.key) { XlRowLeftShortcut() }
     val repeatGate = remember(row.key) { XlHorizontalRepeatGate() }
@@ -515,7 +523,7 @@ internal fun ModernXlRowSection(
             Box(Modifier.matchParentSize(), contentAlignment = Alignment.TopEnd) {
                 ModernXlComingSoonBadge(
                     text = presentedItem.heroPreview.comingSoonText?.takeIf { it.isNotBlank() },
-                    visible = rowHasFocus,
+                    visible = xlReleaseBadgeVisible(rowHasFocus, menuOwnsFocus, menuBadgeOwner()),
                     modifier = Modifier.offset(y = (primaryMetadataHeight - COMING_SOON_PILL_HEIGHT) / 2f)
                         .testTag("xl-release-badge-${row.key}")
                 )
@@ -523,6 +531,9 @@ internal fun ModernXlRowSection(
         }
     }
 }
+
+internal fun xlReleaseBadgeVisible(rowHasFocus: Boolean, menuOwnsFocus: Boolean,
+    isSelectedRow: Boolean): Boolean = rowHasFocus || (menuOwnsFocus && isSelectedRow)
 
 @Composable
 internal fun ModernXlComingSoonBadge(text: String?, visible: Boolean, modifier: Modifier = Modifier) {
