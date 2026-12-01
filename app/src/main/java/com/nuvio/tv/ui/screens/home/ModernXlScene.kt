@@ -1531,6 +1531,15 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                 }
             }
             if (next.isXl) interruptedHiddenXlExit = false
+            else if (previous?.isXl == true && next.rowIndex > previous.rowIndex &&
+                !returningBurstToOrigin) {
+                // A burst can enter and leave XL without ever creating a
+                // direct boundary transition. Its next ordinary hero is
+                // still suppressed, so preserve the same slide-away intent
+                // as an interrupted direct downward exit.
+                interruptedHiddenXlExit = true
+                XlNavigationTrace.event("BURST_HIDDEN_XL_EXIT") { "from=${previous.rowKey} to=${next.rowKey}" }
+            }
             selection = next
             if (focusConfirmed) confirmedRowKey = next.rowKey
             return
