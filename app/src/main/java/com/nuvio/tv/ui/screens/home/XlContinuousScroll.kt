@@ -37,6 +37,44 @@ internal fun xlReversalDurationMs(fullMs: Int, current: Float, target: Float): I
         (fullMs * abs(target - current).coerceIn(0f, 1f)).toInt().coerceAtLeast(1)
 
 /**
+ * Ordinary Compose bring-into-view motion does not publish its velocity to
+ * the XL controller. Sample actual list offsets while that motion owns the
+ * list. Discard stale samples and never treat an index change or relayout as
+ * a giant scroll delta. The object is UI-thread confined and non-observable.
+ */
+internal class XlOrdinaryScrollVelocity {
+    private var index = -1
+    private var offset = 0
+    private var timeMs = -1L
+    private var velocity = 0f
+    private var velocityTimeMs = -1L
+
+    fun reset() {
+        index = -1
+        timeMs = -1L
+        velocity = 0f
+        velocityTimeMs = -1L
+    }
+
+    fun sample(index: Int, offset: Int, nowMs: Long) {
+        val dt = nowMs - timeMs
+        if (index == this.index && dt in 1L..100L) {
+            velocity = (offset - this.offset) * 1000f / dt
+            velocityTimeMs = nowMs
+        } else if (dt > 100L || dt < 0L) {
+            velocity = 0f
+            velocityTimeMs = -1L
+        }
+        this.index = index
+        this.offset = offset
+        timeMs = nowMs
+    }
+
+    fun current(nowMs: Long): Float =
+        if (velocityTimeMs >= 0L && nowMs - velocityTimeMs in 0L..100L) velocity else 0f
+}
+
+/**
  * No animateScrollToItem on a retarget: that API can teleport across uncomposed
  * rows and restarts the animation velocity. This owner moves only by bounded
  * scroll deltas, retaining velocity when a new key changes its destination.
