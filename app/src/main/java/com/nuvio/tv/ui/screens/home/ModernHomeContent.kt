@@ -5188,11 +5188,16 @@ private fun EnhancedModernHomeRowsListBoundary(
         val previousBottom = scene.posterAnchorPx(selected) - scene.headerPx(selected.rowKey) -
             with(doubleUpDensity) { 24.dp.toPx() }
         val predecessor = rows.getOrNull(selected.rowIndex - 1)
-        val slideAway = scene.interruptedHiddenXlExit && predecessor?.let {
-            !it.isXl && !it.landscapePosters && it.key != "continue_watching"
-        } == true
+        val clearsPredecessor = xlRapidLandingClearsPredecessor(
+            selectedIsXl = selected.isXl,
+            predecessorIsXl = predecessor?.isXl == true,
+            predecessorIsPortrait = predecessor?.let {
+                !it.isXl && !it.landscapePosters && it.key != "continue_watching"
+            } == true,
+            returningOrdinaryHero = scene.returningBurstToOrigin
+        )
         return xlLandingPaintPlan(rows.map { it.key }, physicalGaps, selected.rowIndex,
-            compressed, !selected.isXl && (predecessor?.isXl == true || slideAway),
+            compressed, clearsPredecessor,
             previousBottom, with(doubleUpDensity) { 48.dp.toPx() })
     }
     val liveLandingPlan by rememberUpdatedState<(XlSceneSelection) -> XlLandingPaintPlan>({ rapidLandingPlan(it) })
