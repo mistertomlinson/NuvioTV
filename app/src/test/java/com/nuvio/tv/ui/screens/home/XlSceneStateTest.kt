@@ -610,6 +610,293 @@ class XlSceneStateTest {
         assertTrue(state.ready())
     }
 
+    @Test fun `consecutive XL rows use a reversible measured title peek`() {
+        for (summary in listOf(true, false)) {
+            val upper = selection("UpperXL", 0, true, summary)
+            val lower = selection("LowerXL", 1, true, summary)
+            fun row(item: XlSceneSelection) = HeroCarouselRow(
+                item.rowKey, item.rowKey, item.rowIndex,
+                listOf(ModernCarouselItem(
+                    item.itemKey, item.itemKey, null, null, item.preview,
+                    ModernPayload.Catalog(
+                        item.itemKey, item.itemKey, "movie", "",
+                        item.itemKey, null, "movie"
+                    )
+                )),
+                isXl = true, showXlSummary = summary
+            )
+            val rows = listOf(row(upper), row(lower))
+            val scene = XlSceneState(lower, rows)
+            scene.xlContentLift = 8.dp
+            scene.rowHeights[upper.rowKey] =
+                if (summary) 430.dp else 335.dp
+            scene.headerHeights[lower.rowKey] = 40f
+            scene.summaryTrailingGapReductions[upper.rowKey] =
+                if (summary) 12.dp else 0.dp
+            scene.headroomValues[lower.rowKey] =
+                scene.xlPrefixClearance(lower.rowKey, upper.rowKey)
+
+            val resting = scene.xlFollowingXlPeekGap(upper.rowKey, lower.rowKey, summary)
+            val posterTop = scene.xlTop(upper.rowKey).value +
+                scene.rowHeights.getValue(upper.rowKey).value +
+                24f + resting.value + 40f - 8f
+            if (summary) {
+                assertTrue(posterTop >= scene.screenHeight.value)
+            } else {
+                assertEquals(0.dp, resting)
+            }
+            assertEquals(
+                resting,
+                scene.continuousLandingGaps(rows, upper)[lower.rowKey]
+            )
+
+            scene.focus(
+                upper,
+                positionedLayout("UpperXL" to -350, "LowerXL" to 54),
+                rows = rows, focusConfirmed = false
+            )
+            val prefix = checkNotNull(
+                scene.verticalMotion?.landscapePrefix
+            )
+            assertEquals(lower.rowKey, prefix.xlKey)
+            assertEquals(resting, prefix.restingGap)
+            assertEquals(0f, prefix.from, 0.001f)
+            assertEquals(1f, prefix.to, 0.001f)
+        }
+    }
+
+    @Test fun `consecutive XL preview matches the measured portrait title bottom`() {
+        for (summary in listOf(true)) {
+            val upper = selection("Upper", 0, true, summary)
+            val scene = XlSceneState(upper)
+            scene.xlContentLift = 8.dp
+            scene.portraitPeekReferenceTopPx = 512f
+            scene.portraitPeekReferenceHeaderPx = 40
+            scene.headerHeights["Lower"] = 44f
+            scene.rowHeights["Upper"] =
+                if (summary) 430.dp else 335.dp
+
+            val gap = scene.xlFollowingXlPeekGap("Upper", "Lower", summary)
+            val actualTop = scene.xlTop("Upper").value +
+                scene.rowHeights.getValue("Upper").value +
+                24f - 8f + gap.value
+
+            assertEquals(
+                "Match the actual reference title bottom",
+                552f, actualTop + 44f, 0f
+            )
+        }
+    }
+
+    @Test fun `rapid XL landing includes its following XL peek spacing`() {
+        val plan = xlLandingPaintPlan(
+            listOf("A", "B", "UpperXL", "LowerXL"),
+            listOf(0f, 0f, 31f, 18f),
+            2, null, false, 0f, 0f
+        )
+        assertEquals(0f, plan.offsets["UpperXL"] ?: 0f, 0f)
+        assertEquals(18f, plan.offsets["LowerXL"] ?: 0f, 0f)
+    }
+
+    @Test fun `double up collapses only offscreen XL metadata gaps and restores them on cancellation`() {
+        val selections = listOf(
+            selection("A", 0),
+            selection("XL1", 1, true),
+            selection("B", 2),
+            selection("XL2", 3, true),
+            selection("C", 4)
+        )
+        val rows = selections.map { item ->
+            HeroCarouselRow(
+                item.rowKey, item.rowKey, item.rowIndex,
+                listOf(ModernCarouselItem(
+                    item.itemKey, item.itemKey, null, null,
+                    item.preview, ModernPayload.Catalog(
+                        item.itemKey, item.itemKey, "movie", "",
+                        item.itemKey, null, "movie"
+                    )
+                )),
+                isXl = item.isXl,
+                showXlSummary = item.summary
+            )
+        }
+
+        val scene = XlSceneState(selections.last(), rows)
+        scene.headroomValues["B"] = 220.dp
+        scene.headroomValues["C"] = 180.dp
+
+        val visible = mockk<LazyListLayoutInfo> {
+            every { beforeContentPadding } returns 0
+            every { visibleItemsInfo } returns listOf(
+                mockk<androidx.compose.foundation.lazy.LazyListItemInfo> {
+                    every { key } returns "XL2"
+                    every { index } returns 3
+                    every { offset } returns -100
+                    every { size } returns 300
+                },
+                mockk<androidx.compose.foundation.lazy.LazyListItemInfo> {
+                    every { key } returns "C"
+                    every { index } returns 4
+                    every { offset } returns 224
+                    every { size } returns 400
+                }
+            )
+        }
+
+        scene.beginFastReturn(selections.first(), visible, rows)
+        assertEquals(0.dp, scene.headroomValues["B"])
+        assertEquals(180.dp, scene.headroomValues["C"])
+
+        scene.cancelFastReturn()
+        assertEquals(220.dp, scene.headroomValues["B"])
+        assertEquals(180.dp, scene.headroomValues["C"])
+
+        scene.beginFastReturn(selections.first(), visible, rows)
+        scene.finishFastReturn(selections.first(), rows)
+        scene.cancelFastReturn()
+        assertEquals(0.dp, scene.headroomValues["B"])
+        assertEquals(180.dp, scene.headroomValues["C"])
+    }
+
+    @Test fun `XL and ordinary followers use the same physical title reference`() {
+        val scene = XlSceneState(selection("Upper", 0, true))
+        scene.density = 2f
+        scene.fullWidthIcons = true
+        scene.xlContentLift = 8.dp
+        scene.portraitPeekReferenceTopPx = 1027f
+        scene.portraitPeekReferenceHeaderPx = 67
+        scene.headerHeights["Lower"] = 67f
+        scene.summaryRowHeights["Upper"] = 419.5.dp
+        scene.rowHeights["Upper"] = 408.dp
+
+        assertEquals(0.dp, scene.xlFollowingPeekGap("Upper", "Lower", false))
+        assertEquals(8.dp, scene.xlFollowingPeekGap("Upper", "Lower", true))
+
+        scene.rowHeights["Upper"] = 335.dp
+        assertEquals(73.dp, scene.xlFollowingPeekGap("Upper", "Lower", false))
+        assertEquals(81.dp, scene.xlFollowingPeekGap("Upper", "Lower", true))
+    }
+
+    @Test fun `portrait XL preview cancels lift using existing spring fraction`() {
+        val rows = listOf(
+            HeroCarouselRow("Portrait", "Portrait", 0, emptyList()),
+            HeroCarouselRow("XL", "XL", 1, emptyList(), isXl = true)
+        )
+
+        val scene = XlSceneState(selection("Portrait", 0), rows)
+        scene.density = 2f
+        scene.xlContentLift = 8.dp
+
+        assertEquals(0f, scene.xlContentLiftForRowPx(1, rows), 0f)
+
+        scene.landscapePreXlCompression["XL"] = 0.5f
+        assertEquals(8f, scene.xlContentLiftForRowPx(1, rows), 0f)
+
+        scene.landscapePreXlCompression["XL"] = 0f
+        assertEquals(16f, scene.xlContentLiftForRowPx(1, rows), 0f)
+
+        val landscape = listOf(
+            rows[0].copy(landscapePosters = true),
+            rows[1]
+        )
+        scene.landscapePreXlCompression["XL"] = 1f
+        assertEquals(16f, scene.xlContentLiftForRowPx(1, landscape), 0f)
+
+        val xlPredecessor = listOf(
+            rows[0].copy(isXl = true),
+            rows[1]
+        )
+        assertEquals(16f, scene.xlContentLiftForRowPx(1, xlPredecessor), 0f)
+    }
+
+    @Test fun `details return restores the measured viewport geometry`() {
+        val selected = selection("XL", 1, true)
+
+        val rows = listOf(
+            HeroCarouselRow("A", "A", 0, emptyList()),
+            HeroCarouselRow(
+                "XL", "XL", 1,
+                listOf(ModernCarouselItem(
+                    selected.itemKey, selected.itemKey,
+                    null, null, selected.preview,
+                    ModernPayload.Catalog(
+                        selected.itemKey, selected.itemKey,
+                        "movie", "", selected.itemKey,
+                        null, "movie"
+                    )
+                )),
+                isXl = true
+            ),
+            HeroCarouselRow("B", "B", 2, emptyList())
+        )
+
+        val exactSelection = checkNotNull(
+            restoredHomeSceneSelection(rows, "XL", 0)
+        )
+        val original = XlSceneState(exactSelection, rows)
+
+        original.density = 2f
+        original.xlContentLift = 8.dp
+        original.headerHeights["XL"] = 67f
+        original.rowHeights["XL"] = 408.dp
+        original.summaryRowHeights["XL"] = 419.5.dp
+        original.summaryTrailingGapReductions["XL"] = 11.5.dp
+        original.headroomValues["XL"] = 31.5.dp
+        original.landscapePreXlCompression["XL"] = 0f
+        original.portraitPeekReferenceTopPx = 1027f
+        original.portraitPeekReferenceHeaderPx = 67
+
+        val owner =
+            mockk<androidx.compose.foundation.lazy.LazyListItemInfo> {
+                every { key } returns "XL"
+                every { offset } returns 60
+            }
+
+        val info = mockk<LazyListLayoutInfo> {
+            every { beforeContentPadding } returns 0
+            every { visibleItemsInfo } returns listOf(owner)
+        }
+
+        val list =
+            mockk<androidx.compose.foundation.lazy.LazyListState> {
+                every { isScrollInProgress } returns false
+                every { firstVisibleItemIndex } returns 0
+                every { firstVisibleItemScrollOffset } returns 472
+                every { layoutInfo } returns info
+            }
+
+        val store = HomeDetailsViewportStore()
+        val signature = listOf("disney", 2f)
+
+        assertTrue(store.capture(
+            original, list, rows, signature, "XL", 0
+        ))
+
+        // Ensure the snapshot is independent of the disposed scene.
+        original.rowHeights.clear()
+        original.headroomValues.clear()
+
+        val restored = XlSceneState(exactSelection, rows)
+        val focus = HomeScreenFocusState(
+            verticalScrollIndex = 0,
+            verticalScrollOffset = 472,
+            focusedRowKey = "XL",
+            focusedItemIndex = 0,
+            hasSavedFocus = true
+        )
+
+        assertTrue(store.restore(restored, rows, signature, focus))
+        assertEquals(408.dp, restored.rowHeights["XL"])
+        assertEquals(419.5.dp, restored.summaryRowHeights["XL"])
+        assertEquals(31.5.dp, restored.headroomValues["XL"])
+        assertEquals(11.5.dp, restored.summaryTrailingGapReductions["XL"])
+        assertEquals(67f, restored.headerHeights["XL"] ?: 0f, 0f)
+        assertEquals(1027f, restored.portraitPeekReferenceTopPx ?: 0f, 0f)
+
+        // One navigation snapshot must not leak into later pages.
+        assertFalse(store.restore(restored, rows, signature, focus))
+    }
+
     @Test fun `summary gap trim leaves the anchor and portrait clearance unchanged`() {
         val height = 426f
         val anchor = xlBalancedTop(540f, height, true)

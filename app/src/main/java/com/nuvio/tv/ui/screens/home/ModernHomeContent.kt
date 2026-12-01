@@ -266,7 +266,9 @@ fun ModernHomeContent(
     platformNavDirection: Int = 0,
     isPlatformDpadHeld: () -> Boolean = { false },
     onBackdropPreloadSizeKnown: (Int, Int) -> Unit = { _, _ -> },
-    onComingSoonGlassTextChanged: (String?) -> Unit = {}
+    detailsViewportStore: HomeDetailsViewportStore? = null,
+    onComingSoonGlassTextChanged: (String?) -> Unit = {},
+    platformDownRequest: Int = 0
 ) {
     val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
     val isSidebarExpanded = LocalSidebarExpanded.current
@@ -872,9 +874,15 @@ fun ModernHomeContent(
     var isFastScrolling by rowsBoundaryIsFastScrollingState
     val landingScope = rememberCoroutineScope()
     val heroTransitioningRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val focusSnapshotSavedForNavigation = remember {
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    }
+
     var restoredFromSavedState by remember { mutableStateOf(false) }
     var lastRestoredRowKey by remember { mutableStateOf<String?>(null) }
-    if (focusState.hasSavedFocus && focusState.focusedRowKey != lastRestoredRowKey) {
+    if (!focusSnapshotSavedForNavigation.get() &&
+        focusState.hasSavedFocus &&
+        focusState.focusedRowKey != lastRestoredRowKey) {
         restoredFromSavedState = false
     }
 
@@ -1492,6 +1500,7 @@ fun ModernHomeContent(
     }
 
     LaunchedEffect(carouselRows, focusState.hasSavedFocus, focusState.focusedRowIndex, focusState.focusedItemIndex, focusState.focusedRowKey) {
+        if (focusSnapshotSavedForNavigation.get()) return@LaunchedEffect
         focusedItemByRow.keys.retainAll(activeRowKeys)
 
         // A platform switch can temporarily remove a row such as My List.
@@ -1687,6 +1696,12 @@ fun ModernHomeContent(
                         ?.heroPreview
             heroItemRowKey = resolvedRow.key
 
+            android.util.Log.d(
+                "NuvioDetailsFocus",
+                "RESTORE savedRow=$savedRowKey resolvedRow=${resolvedRow.key} " +
+                    "index=$resolvedIndex platform=${focusState.selectedPlatformId}"
+            )
+
             pendingRowFocus.key = resolvedRow.key
             pendingRowFocus.index = resolvedIndex
 
@@ -1700,6 +1715,8 @@ fun ModernHomeContent(
              */
             pendingRowFocus.suppressBringIntoView = true
             pendingRowFocus.nonce++
+            pendingRowFocus.clearConfirmedFocus()
+            pendingRowFocus.savedRestoreNonce = pendingRowFocus.nonce
             restoredFromSavedState = true
             lastRestoredRowKey = focusState.focusedRowKey
             return@LaunchedEffect
@@ -1946,6 +1963,7 @@ fun ModernHomeContent(
     }
 
     LaunchedEffect(focusState.verticalScrollIndex, focusState.verticalScrollOffset) {
+        if (focusSnapshotSavedForNavigation.get()) return@LaunchedEffect
         val targetIndex = focusState.verticalScrollIndex
         val targetOffset = focusState.verticalScrollOffset
         if (verticalRowListState.firstVisibleItemIndex == targetIndex &&
@@ -1986,20 +2004,173 @@ fun ModernHomeContent(
         focusedItemByRow[row.key] = clampedIndex
     }
 
+    LaunchedEffect(
+        pendingRowFocus.nonce,
+        pendingRowFocus.verifiedCatalogRestorePending,
+        uiCaches
+    ) {
+        if (!pendingRowFocus.verifiedCatalogRestorePending) {
+            return@LaunchedEffect
+        }
+
+        val nonce = pendingRowFocus.nonce
+        val targetRowKey =
+            pendingRowFocus.key ?: return@LaunchedEffect
+        val targetIndex =
+            pendingRowFocus.index ?: return@LaunchedEffect
+
+        fun stillCurrent(): Boolean =
+            pendingRowFocus.verifiedCatalogRestorePending &&
+                pendingRowFocus.nonce == nonce &&
+                pendingRowFocus.key == targetRowKey &&
+                pendingRowFocus.index == targetIndex
+
+        var consecutiveConfirmedFrames = 0
+        var horizontalPositionPrepared = false
+
+        android.util.Log.d(
+            "NuvioDetailsFocus",
+            "VERIFIED_RESTORE_START target=$targetRowKey/$targetIndex"
+        )
+
+        repeat(60) { attempt ->
+            withFrameNanos { }
+
+            if (!stillCurrent()) return@LaunchedEffect
+
+            val targetRow =
+                currentCarouselRows.firstOrNull {
+                    it.key == targetRowKey
+                }
+
+            val targetItem =
+                targetRow?.items?.getOrNull(targetIndex)
+
+            if (targetItem == null) {
+                consecutiveConfirmedFrames = 0
+                return@repeat
+            }
+
+            if (pendingRowFocus.matchesConfirmedCatalogRestore(nonce)) {
+                consecutiveConfirmedFrames++
+
+                if (consecutiveConfirmedFrames >= 3) {
+                    pendingRowFocus.finishVerifiedCatalogRestore(nonce)
+
+                    android.util.Log.d(
+                        "NuvioDetailsFocus",
+                        "VERIFIED_RESTORE_COMPLETE " +
+                            "target=$targetRowKey/$targetIndex " +
+                            "attempt=$attempt"
+                    )
+
+                    return@LaunchedEffect
+                }
+
+                return@repeat
+            }
+
+            consecutiveConfirmedFrames = 0
+
+            val requester =
+                uiCaches.requesterFor(
+                    targetRowKey,
+                    targetItem.key
+                )
+
+            val requested =
+                runCatching {
+                    requester.requestFocus()
+                }.getOrDefault(false)
+
+            if (attempt == 0) {
+                android.util.Log.d(
+                    "NuvioDetailsFocus",
+                    "VERIFIED_RESTORE_REQUEST " +
+                        "target=$targetRowKey/$targetIndex " +
+                        "accepted=$requested"
+                )
+            }
+
+            // Preserve the restored viewport whenever possible.
+            // Only prepare horizontal placement if the desired
+            // ordinary poster is genuinely not composed/visible.
+            if (!requested &&
+                !horizontalPositionPrepared &&
+                attempt >= 2 &&
+                targetRow.isXl != true
+            ) {
+                val list = uiCaches.rowListStates[targetRowKey]
+                val visibleItems =
+                    list?.layoutInfo?.visibleItemsInfo
+
+                if (list != null &&
+                    !visibleItems.isNullOrEmpty() &&
+                    visibleItems.none { it.index == targetIndex } &&
+                    !list.isScrollInProgress
+                ) {
+                    list.requestScrollToItem(targetIndex, 0)
+                    horizontalPositionPrepared = true
+                }
+            }
+        }
+
+        // Never leave a failed restore armed indefinitely.
+        if (stillCurrent()) {
+            android.util.Log.w(
+                "NuvioDetailsFocus",
+                "VERIFIED_RESTORE_TIMEOUT " +
+                    "target=$targetRowKey/$targetIndex"
+            )
+
+            pendingRowFocus.finishVerifiedCatalogRestore(nonce)
+        }
+    }
+
     val hasXlRows = remember(carouselRows) { carouselRows.any { it.isXl } }
     val activeRowIsXl = (activeRow ?: carouselRows.firstOrNull())?.isXl == true
     val restoredSceneSelection = remember(carouselRows, focusState, restoredFromSavedState) {
-        if (restoredFromSavedState || !focusState.hasSavedFocus) null else {
+        if (focusSnapshotSavedForNavigation.get() ||
+            restoredFromSavedState || !focusState.hasSavedFocus) null else {
             val savedRowKey = focusState.focusedRowKey ?: if (focusState.focusedRowIndex == -1)
                 "continue_watching" else visibleCatalogRows.getOrNull(focusState.focusedRowIndex)?.let { catalogRowKey(it) }
             restoredHomeSceneSelection(carouselRows, savedRowKey, focusState.focusedItemIndex)
         }
     }
+    val viewportConfiguration = androidx.compose.ui.platform.LocalConfiguration.current
+    val viewportSignature = listOf(
+        uiState.homeLoadSessionId,
+        catalogDisplayedPlatformId,
+        uiState.posterCardWidthDp,
+        uiState.posterCardHeightDp,
+        uiState.posterLabelsEnabled,
+        uiState.continueWatchingCardStyle,
+        uiState.modernLandscapePostersEnabled,
+        aggregatePlatformsEnabled,
+        fullWidthIconRowEnabled,
+        heroMetadataLarge,
+        density.density,
+        density.fontScale,
+        viewportConfiguration.screenWidthDp,
+        viewportConfiguration.screenHeightDp
+    )
+
     val xlScene = remember(catalogDisplayedPlatformId, uiState.xlCatalogKeys, uiState.xlNoSummaryCatalogKeys) {
         val initial = activeRow ?: carouselRows.firstOrNull()
-        XlSceneState(restoredSceneSelection ?: initial?.sceneSelection(clampedActiveItemIndex, carouselRows.indexOf(initial)), carouselRows)
+        XlSceneState(restoredSceneSelection ?: initial?.sceneSelection(clampedActiveItemIndex, carouselRows.indexOf(initial)), carouselRows).apply {
+            restoringSavedViewport =
+                restoredSceneSelection != null &&
+                focusState.selectedPlatformId == catalogDisplayedPlatformId &&
+                detailsViewportStore?.restore(
+                    this, carouselRows, viewportSignature, focusState
+                ) == true
+        }
     }
     ObserveXlSceneMotion(xlScene, verticalRowListState)
+
+    val latestViewportScene by rememberUpdatedState(xlScene)
+    val latestViewportSignature by rememberUpdatedState(viewportSignature)
+    val latestViewportExpandedCard by rememberUpdatedState(expandedCatalogFocusKey)
 
     val latestActiveRow by rememberUpdatedState(activeRow)
     val latestActiveItemIndex by rememberUpdatedState(clampedActiveItemIndex)
@@ -2499,9 +2670,6 @@ fun ModernHomeContent(
     // Save focus state immediately before navigating away so it's available on back.
     // Once this explicit snapshot is taken, do not let the later disposal fallback
     // overwrite it with focus/scroll state mutated during the outgoing nav fade.
-    val focusSnapshotSavedForNavigation = remember {
-        java.util.concurrent.atomic.AtomicBoolean(false)
-    }
 
     /*
      * PATCH_DETAILS_RETURN_FINAL_VIEWPORT_SNAPSHOT
@@ -2511,6 +2679,9 @@ fun ModernHomeContent(
      * Disposal will refresh only the viewport coordinates while retaining
      * these authoritative navigation values.
      */
+    val navigationViewportCaptured = remember {
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    }
     val navigationSnapshotVerticalIndexRef = remember {
         java.util.concurrent.atomic.AtomicInteger(0)
     }
@@ -2531,9 +2702,11 @@ fun ModernHomeContent(
     }
 
     val latestSelectedPlatformId by rememberUpdatedState(selectedPlatformId)
-    val wrappedOnNavigateToDetail: (String, String, String) -> Unit = remember(onNavigateToDetail, onSaveFocusState) {
-        { itemId, itemType, addonBaseUrl ->
-            val row = latestActiveRow
+    val wrappedOnNavigateToDetail: (String?, String, String, String) -> Unit = remember(onNavigateToDetail, onSaveFocusState) {
+        { clickedRowKey, itemId, itemType, addonBaseUrl ->
+            val row = clickedRowKey?.let { key ->
+                latestCarouselRows.firstOrNull { it.key == key }
+            } ?: latestActiveRow
             val focusedRowIndex = row?.globalRowIndex ?: 0
             val focusedRowKey = row?.key
             val catalogRowScrollStates = buildMap {
@@ -2565,12 +2738,34 @@ fun ModernHomeContent(
              * one frame. Prefer the index confirmed synchronously by the real
              * focused poster when taking the Details navigation snapshot.
              */
-            val navigationFocusedItemIndex =
+            val confirmedIndex =
                 row?.key?.let { rowKey ->
-                    uiCaches.lastActuallyFocusedIndexByRow[
-                        rowKey
-                    ]
+                    uiCaches.lastActuallyFocusedIndexByRow[rowKey]
                 } ?: latestActiveItemIndex
+
+            fun matchesClickedItem(item: ModernCarouselItem?): Boolean {
+                val payload = item?.payload as? ModernPayload.Catalog
+                    ?: return false
+                return payload.detailNavigationId == itemId &&
+                    payload.itemType == itemType &&
+                    payload.addonBaseUrl == addonBaseUrl
+            }
+
+            val navigationFocusedItemIndex = if (
+                clickedRowKey != null && row != null &&
+                !matchesClickedItem(row.items.getOrNull(confirmedIndex))
+            ) {
+                row.items.indexOfFirst { matchesClickedItem(it) }
+                    .takeIf { it >= 0 } ?: confirmedIndex
+            } else confirmedIndex
+
+            android.util.Log.d(
+                "NuvioDetailsFocus",
+                "SAVE clickedRow=$clickedRowKey savedRow=$focusedRowKey " +
+                    "index=$navigationFocusedItemIndex " +
+                    "item=$itemId platform=$latestSelectedPlatformId " +
+                    "vertical=$navigationVerticalIndex/$navigationVerticalOffset"
+            )
 
             navigationSnapshotVerticalIndexRef.set(
                 navigationVerticalIndex
@@ -2591,6 +2786,21 @@ fun ModernHomeContent(
                 latestSelectedPlatformId
             )
 
+            detailsViewportStore?.clear()
+            navigationViewportCaptured.set(
+                latestViewportExpandedCard == null &&
+                detailsViewportStore?.capture(
+                    latestViewportScene,
+                    latestVerticalRowListState,
+                    latestCarouselRows,
+                    latestViewportSignature,
+                    focusedRowKey,
+                    navigationFocusedItemIndex
+                ) == true
+            )
+
+            focusSnapshotSavedForNavigation.set(true)
+
             onSaveFocusState(
                 navigationVerticalIndex,
                 navigationVerticalOffset,
@@ -2600,7 +2810,6 @@ fun ModernHomeContent(
                 focusedRowKey,
                 latestSelectedPlatformId
             )
-            focusSnapshotSavedForNavigation.set(true)
             onNavigateToDetail(itemId, itemType, addonBaseUrl)
         }
     }
@@ -2670,11 +2879,34 @@ fun ModernHomeContent(
              * settle. This prevents Home from recreating an earlier in-flight
              * vertical position on return.
              */
+            val preserveCapturedViewport =
+                navigationSnapshotSaved && navigationViewportCaptured.get()
+
             val verticalScrollIndex =
-                latestVerticalRowListState.firstVisibleItemIndex
+                if (preserveCapturedViewport)
+                    navigationSnapshotVerticalIndexRef.get()
+                else latestVerticalRowListState.firstVisibleItemIndex
 
             val verticalScrollOffset =
-                latestVerticalRowListState.firstVisibleItemScrollOffset
+                if (preserveCapturedViewport)
+                    navigationSnapshotVerticalOffsetRef.get()
+                else latestVerticalRowListState.firstVisibleItemScrollOffset
+
+            if (navigationSnapshotSaved &&
+                !preserveCapturedViewport &&
+                latestViewportExpandedCard == null
+            ) {
+                // Select may have occurred during scrolling. Only retain
+                // the final geometry if it has actually settled.
+                detailsViewportStore?.capture(
+                    latestViewportScene,
+                    latestVerticalRowListState,
+                    latestCarouselRows,
+                    latestViewportSignature,
+                    focusedRowKey,
+                    focusedItemIndex
+                )
+            }
 
             val savedPlatformId =
                 if (navigationSnapshotSaved) {
@@ -3138,7 +3370,46 @@ fun ModernHomeContent(
         val preparedMetadataHeight = ordinaryMetadataKey?.let { xlScene.metadataHeights[it] } ?: xlScene.metadataHeightPx
         val measuredHeroHeight = if (preparedMetadataHeight > 0f)
             with(localDensity) { preparedMetadataHeight.toDp() } else estimatedHeroHeight
+        val portraitPeekReference = remember(carouselRows, hasXlRows) {
+            if (hasXlRows) carouselRows.withIndex().firstOrNull { (index, row) ->
+                index > 0 && index < carouselRows.lastIndex &&
+                    !row.isXl && !row.landscapePosters &&
+                    row.key != "continue_watching"
+            } else null
+        }
+
+        val portraitPeekGeometry by remember(
+            xlScene, portraitPeekReference, carouselRows,
+            localDensity, ordinaryRowsTop, portraitCatalogCardHeight
+        ) {
+            derivedStateOf {
+                val reference = portraitPeekReference
+                with(localDensity) {
+                    val measuredBody = reference?.let {
+                        val height = xlScene.rowHeights[it.value.key]
+                        val header = xlScene.headerHeights[it.value.key]
+                        if (height != null && header != null)
+                            height.roundToPx() - header.roundToInt()
+                        else null
+                    }
+                    val bodyPx = measuredBody ?: portraitCatalogCardHeight.roundToPx()
+                    val topPx = (ordinaryRowsTop.toPx() + 40.dp.toPx())
+                        .roundToInt() + bodyPx + 24.dp.roundToPx()
+                    val headerPx = reference?.let {
+                        xlScene.headerHeights[carouselRows[it.index + 1].key]
+                            ?.roundToInt()
+                    }
+                    topPx.toFloat() to headerPx
+                }
+            }
+        }
+
+        val portraitPeekReferenceTop = portraitPeekGeometry.first
+        val portraitPeekReferenceHeader = portraitPeekGeometry.second
+
         androidx.compose.runtime.SideEffect {
+            xlScene.portraitPeekReferenceTopPx = portraitPeekReferenceTop
+            xlScene.portraitPeekReferenceHeaderPx = portraitPeekReferenceHeader
             xlScene.density = localDensity.density
             xlScene.metadataLayoutHeightPx = with(localDensity) { measuredHeroHeight.toPx() }
             xlScene.screenHeight = maxHeight
@@ -3199,6 +3470,23 @@ fun ModernHomeContent(
             continueWatchingRowFocusHandoffIndex
         ) {
             derivedStateOf {
+                if (pendingRowFocus.savedRestorePending) {
+                    val savedRowKey = pendingRowFocus.key
+                    val savedItemIndex = pendingRowFocus.index
+
+                    val savedItem = carouselRows
+                        .firstOrNull { it.key == savedRowKey }
+                        ?.items
+                        ?.getOrNull(savedItemIndex ?: -1)
+
+                    if (savedRowKey != null && savedItem != null) {
+                        return@derivedStateOf uiCaches.requesterFor(
+                            savedRowKey,
+                            savedItem.key
+                        )
+                    }
+                }
+
                 val cwHandoffIndex =
                     continueWatchingRowFocusHandoffIndex
                 val cwRowAvailable =
@@ -3282,6 +3570,83 @@ fun ModernHomeContent(
         LaunchedEffect(focusRestorerRequester) {
             rowFocusRestorerState.value = focusRestorerRequester
         }
+
+        val latestPlatformForDown by rememberUpdatedState(
+            selectedPlatformId
+        )
+        val latestCarouselFocusedForDown by rememberUpdatedState(
+            isCarouselFocused
+        )
+
+        LaunchedEffect(platformDownRequest) {
+            if (platformDownRequest == 0) {
+                return@LaunchedEffect
+            }
+
+            val requestedPlatform = latestPlatformForDown
+
+            // A platform transition may still be preparing the incoming
+            // catalog tree. Never request a poster in the outgoing page.
+            repeat(60) {
+                withFrameNanos { }
+
+                if (!latestCarouselFocusedForDown ||
+                    latestPlatformForDown != requestedPlatform
+                ) return@LaunchedEffect
+
+                if (catalogDisplayedPlatformId != requestedPlatform ||
+                    isPlatformTransitioning
+                ) return@repeat
+
+                val firstRow =
+                    currentCarouselRows.firstOrNull()
+                        ?: return@repeat
+
+                if (!firstRow.isXl) {
+                    // Preserve the existing ordinary-row and CW handoff.
+                    runCatching {
+                        contentFocusRequester.requestFocus()
+                    }
+                    return@LaunchedEffect
+                }
+
+                if (firstRow.items.isEmpty()) return@repeat
+
+                val index = (
+                    uiCaches.lastActuallyFocusedIndexByRow[firstRow.key]
+                        ?: uiCaches.focusedItemByRow[firstRow.key]
+                        ?: 0
+                    ).coerceIn(0, firstRow.items.lastIndex)
+
+                val item = firstRow.items[index]
+
+                // Do not let the LazyColumn restore a stale child.
+                // Reuse the exact-focus verification coordinator.
+                rowFocusRestorerState.value =
+                    uiCaches.requesterFor(firstRow.key, item.key)
+
+                pendingRowFocus.clearConfirmedFocus()
+                pendingRowFocus.key = firstRow.key
+                pendingRowFocus.index = index
+                pendingRowFocus.suppressBringIntoView = true
+                pendingRowFocus.nonce++
+                pendingRowFocus.savedRestoreNonce =
+                    pendingRowFocus.nonce
+
+                android.util.Log.d(
+                    "NuvioDetailsFocus",
+                    "PLATFORM_DOWN_XL target=${firstRow.key}/$index"
+                )
+
+                return@LaunchedEffect
+            }
+
+            android.util.Log.w(
+                "NuvioDetailsFocus",
+                "PLATFORM_DOWN_WAIT_TIMEOUT platform=$requestedPlatform"
+            )
+        }
+
 
         val heroMediaWidthPx = remember(maxWidth, localDensity) {
             with(localDensity) { (maxWidth * MODERN_HERO_MEDIA_WIDTH_FRACTION).roundToPx() }
@@ -4162,7 +4527,9 @@ fun ModernHomeContent(
             // Like the row-local horizontal spec, suppress relocation
             // while that focus handoff is active. In XL the painted card
             // is lifted 8dp from its measured navigation anchor.
-            isFastScrolling || (hasXlRows && xlScene.selection?.isXl == true &&
+            isFastScrolling ||
+                (hasXlRows && xlScene.restoringSavedViewport) ||
+                (hasXlRows && xlScene.selection?.isXl == true &&
                 ((!isSidebarExpanded && sidebarFocusRestoreActive) ||
                     homePopupGlassEnvironment.catalogOptionsFocusRestoreActive))
         }
@@ -4471,8 +4838,9 @@ fun ModernHomeContent(
         val latestRowsOnNavigateToDetail =
             rememberUpdatedState(wrappedOnNavigateToDetail)
         val rowsOnNavigateToDetail = remember {
-            { itemId: String, itemType: String, addonBaseUrl: String ->
+            { rowKey: String?, itemId: String, itemType: String, addonBaseUrl: String ->
                 latestRowsOnNavigateToDetail.value.invoke(
+                    rowKey,
                     itemId,
                     itemType,
                     addonBaseUrl
@@ -4880,6 +5248,7 @@ fun ModernHomeContent(
             },
             onDetails = {
                 wrappedOnNavigateToDetail(
+                    null,
                     selectedOptionsItem.contentId(),
                     selectedOptionsItem.contentType(),
                     ""
@@ -5031,7 +5400,7 @@ private fun EnhancedModernHomeRowsListBoundary(
     gatedOnCatalogSelectionFocused:
         (FocusedCatalogSelection) -> Unit,
     wrappedOnNavigateToDetail:
-        (String, String, String) -> Unit,
+        (String?, String, String, String) -> Unit,
     onLoadMoreCatalog:
         (String, String, String) -> Unit
 ) {
@@ -5192,7 +5561,8 @@ private fun EnhancedModernHomeRowsListBoundary(
         val gaps = scene.continuousLandingGaps(rows, selected)
         val physicalGaps = rows.map { with(doubleUpDensity) { (gaps[it.key] ?: 0.dp).roundToPx().toFloat() } }
         val compressed = (selected.rowIndex + 1).takeIf {
-            rows.getOrNull(it)?.isXl == true && selected.rowKey != "continue_watching"
+            rows.getOrNull(it)?.isXl == true &&
+                !selected.isXl && selected.rowKey != "continue_watching"
         }
         val previousBottom = scene.posterAnchorPx(selected) - scene.headerPx(selected.rowKey) -
             with(doubleUpDensity) { 24.dp.toPx() }
@@ -5413,10 +5783,14 @@ private fun EnhancedModernHomeRowsListBoundary(
         val selected = scene.selection ?: return@drawWithContent
         val rows = currentCarouselRows
         val portrait = rows.getOrNull(selected.rowIndex) ?: return@drawWithContent
-        if (portrait.key != selected.rowKey || portrait.isXl || portrait.landscapePosters ||
-            portrait.key == "continue_watching" || scene.fastReturn != null) return@drawWithContent
+        if (portrait.key != selected.rowKey ||
+            portrait.key == "continue_watching" ||
+            scene.fastReturn != null) return@drawWithContent
         val nextIndex = selected.rowIndex + 1
         val next = rows.getOrNull(nextIndex) ?: return@drawWithContent
+        if (portrait.isXl) {
+            if (!next.isXl) return@drawWithContent
+        } else if (portrait.landscapePosters) return@drawWithContent
         val info = verticalRowListState.layoutInfo
         if (info.totalItemsCount != rows.size || info.visibleItemsInfo.any { it.key == next.key })
             return@drawWithContent
@@ -5428,7 +5802,11 @@ private fun EnhancedModernHomeRowsListBoundary(
         val translation = scene.landscapePreXlDrawOffsetPx(nextIndex, rows) +
             scene.previewReturnOffsetForIndex(nextIndex) + follower +
             scene.continuousLandingOffsetPx(next.key) -
-            (if (next.isXl) XL_CONTENT_LIFT_DP.dp.toPx() else 0f)
+            (if (next.isXl)
+                scene.xlContentLiftForRowPx(
+                    nextIndex, rows,
+                    XL_CONTENT_LIFT_DP.dp.toPx()
+                ) else 0f)
         val rawTop = owner.offset + owner.size + info.beforeContentPadding +
             24.dp.roundToPx() + scene.gapPx(next.key)
         val top = xlMissingTitlePeekTop(rawTop.toFloat(), translation, size.height) ?: return@drawWithContent
@@ -5459,10 +5837,52 @@ private fun EnhancedModernHomeRowsListBoundary(
             .then(peekTitleModifier)
             .padding(bottom = catalogBottomPadding)
             .focusRequester(contentFocusRequester)
-            .focusRestorer { focusRestorerRequester }
+            .focusRestorer {
+                val savedRowKey = pendingRowFocus.key
+                val savedIndex = pendingRowFocus.index
+
+                val savedItem =
+                    if (pendingRowFocus.savedRestorePending) {
+                        currentCarouselRows
+                            .firstOrNull { it.key == savedRowKey }
+                            ?.items
+                            ?.getOrNull(savedIndex ?: -1)
+                    } else null
+
+                if (savedRowKey != null && savedItem != null) {
+                    uiCaches.requesterFor(savedRowKey, savedItem.key)
+                } else {
+                    focusRestorerRequester
+                }
+            }
 
             .onPreviewKeyEvent { event ->
                 val key = event.nativeKeyEvent
+
+                if (key.action == AndroidKeyEvent.ACTION_DOWN &&
+                    pendingRowFocus.verifiedCatalogRestorePending
+                ) {
+                    when (key.keyCode) {
+                        AndroidKeyEvent.KEYCODE_DPAD_LEFT,
+                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT,
+                        AndroidKeyEvent.KEYCODE_DPAD_UP,
+                        AndroidKeyEvent.KEYCODE_DPAD_DOWN,
+                        AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                        AndroidKeyEvent.KEYCODE_ENTER,
+                        AndroidKeyEvent.KEYCODE_NUMPAD_ENTER,
+                        AndroidKeyEvent.KEYCODE_MENU,
+                        AndroidKeyEvent.KEYCODE_BACK -> {
+                            val nonce = pendingRowFocus.nonce
+                            pendingRowFocus.finishVerifiedCatalogRestore(nonce)
+
+                            android.util.Log.d(
+                                "NuvioDetailsFocus",
+                                "VERIFIED_RESTORE_CANCELLED_BY_INPUT"
+                            )
+                        }
+                    }
+                }
+
                 if (key.keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN || key.keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP) {
                     XlNavigationTrace.key(key.action, key.keyCode, key.repeatCount, key.eventTime, key.downTime, activeRowKey)
                 }
@@ -5879,6 +6299,10 @@ private fun EnhancedModernHomeRowsListBoundary(
                                 try {
                                     val fullRowCount =
                                         carouselRows.size
+
+                                    if (xlSceneEnabled) {
+                                        repeat(2) { withFrameNanos { } }
+                                    }
 
                                     val layoutInfo =
                                         verticalRowListState
@@ -6543,6 +6967,33 @@ private fun EnhancedModernHomeRowsListBoundary(
              */
             val stableOnRowItemFocused = remember(Unit) {
                 rowFocused@{ rowKey: String, index: Int, isContinueWatchingRow: Boolean, confirmedFocus: Boolean ->
+                    if (confirmedFocus) {
+                        pendingRowFocus.recordConfirmedFocus(
+                            rowKey,
+                            index
+                        )
+                    }
+
+                    if (
+                        focusHolder.activeRowKey != rowKey ||
+                        focusHolder.activeItemIndex != index ||
+                        pendingRowFocus.key != null
+                    ) {
+                        android.util.Log.d(
+                            "NuvioDetailsFocus",
+                            "FOCUS_EVENT confirmed=$confirmedFocus " +
+                                "from=${focusHolder.activeRowKey}/${focusHolder.activeItemIndex} " +
+                                "to=$rowKey/$index " +
+                                "pending=${pendingRowFocus.key}/${pendingRowFocus.index} " +
+                                "nonce=${pendingRowFocus.nonce} " +
+                                "scene=${currentXlScene.selection?.rowKey} " +
+                                "continuous=${currentXlScene.continuousVerticalNavigation} " +
+                                "doubleUp=${suppressCatalogSelectionForDoubleUpRef.get()} " +
+                                "vertical=${verticalRowListState.firstVisibleItemIndex}/" +
+                                verticalRowListState.firstVisibleItemScrollOffset
+                        )
+                    }
+
                     if (currentXlSceneEnabled && suppressCatalogSelectionForDoubleUpRef.get()) return@rowFocused
                     if (currentXlSceneEnabled && currentXlScene.continuousVerticalNavigation &&
                         currentXlScene.selection?.rowKey != rowKey) return@rowFocused
@@ -6554,6 +7005,14 @@ private fun EnhancedModernHomeRowsListBoundary(
                      */
 
                     if (confirmedFocus) {
+                        if (pendingRowFocus.suppressBringIntoView) {
+                            android.util.Log.d(
+                                "NuvioDetailsFocus",
+                                "CONFIRMED row=$rowKey index=$index " +
+                                    "pendingRow=${pendingRowFocus.key} " +
+                                    "pendingIndex=${pendingRowFocus.index}"
+                            )
+                        }
                         uiCaches.lastActuallyFocusedIndexByRow[
                             rowKey
                         ] = index
@@ -6581,8 +7040,24 @@ private fun EnhancedModernHomeRowsListBoundary(
                                     confirmedItemKey
                                 )
 
-                            rowFocusRestorerState.value =
-                                confirmedRequester
+                            if (
+                                !pendingRowFocus.savedRestorePending ||
+                                (
+                                    pendingRowFocus.key == rowKey &&
+                                        pendingRowFocus.index == index
+                                )
+                            ) {
+                                rowFocusRestorerState.value =
+                                    confirmedRequester
+                            } else {
+                                android.util.Log.d(
+                                    "NuvioDetailsFocus",
+                                    "IGNORED_RESTORER_OVERWRITE " +
+                                        "actual=$rowKey/$index " +
+                                        "target=${pendingRowFocus.key}/" +
+                                        "${pendingRowFocus.index}"
+                                )
+                            }
                         }
                     }
                     /*
@@ -6742,6 +7217,7 @@ private fun EnhancedModernHomeRowsListBoundary(
             }
             val stableOnPendingRowFocusCleared = remember(Unit) {
                 {
+                    pendingRowFocus.savedRestoreNonce = -1
                     pendingRowFocus.key = null
                     pendingRowFocus.index = null
                     pendingRowFocus.suppressBringIntoView = false
@@ -6794,50 +7270,29 @@ private fun EnhancedModernHomeRowsListBoundary(
                     doubleUpRenderedRows[it].isXl
                 } ?: -1
                 val fixedOrdinarySuffix = xlSceneEnabled && precedingXlIndex >= 0
-                val titleLineHeight = MaterialTheme.typography.titleMedium.lineHeight
-                val titleHeight = with(doubleUpDensity) {
-                    runCatching { titleLineHeight.toDp() }.getOrDefault(24.dp)
-                }
                 val fullSummaryHeight = xlScene.summaryRowHeights[row.key]
-                val summaryGapReduction = if (row.isXl && row.showXlSummary && row.key != carouselRows.lastOrNull()?.key) {
-                    // Use the same physical title bounds as the normal portrait
-                    // row: its measured body, actual poster anchor and the
-                    // text height of the next header (without bottom padding).
-                    val nextRow = carouselRows.getOrNull(carouselRows.indexOfFirst { it.key == row.key } + 1)
-                    val nextTitleHeight = nextRow?.let { xlScene.headerHeights[it.key] }?.let {
-                        (it / doubleUpDensity.density - rowTitleBottom.value).coerceAtLeast(0f)
-                    } ?: titleHeight.value
-                    val portraitReference = carouselRows.withIndex().firstOrNull { (index, candidate) ->
-                        !candidate.isXl && !candidate.landscapePosters &&
-                            candidate.key != "continue_watching" && index < carouselRows.lastIndex &&
-                            !carouselRows[index + 1].isXl &&
-                            xlScene.rowHeights[candidate.key] != null && xlScene.headerHeights[candidate.key] != null
-                    }
-                    val portraitAnchor = ordinaryRowTop.value + (portraitReference?.let {
-                        xlScene.ordinaryPosterInset(it.value.key, it.index, doubleUpDensity.density) / doubleUpDensity.density
-                    } ?: 40f)
-                    val portraitBodyHeight = portraitReference?.let {
-                        (xlScene.rowHeights.getValue(it.value.key).value -
-                            xlScene.headerHeights.getValue(it.value.key) / doubleUpDensity.density).coerceAtLeast(0f)
-                    } ?: (portraitBaseHeight * 0.84f * 1.08f).value
-                    val referenceTitleHeight = portraitReference?.let {
-                        xlScene.headerHeights[carouselRows[it.index + 1].key]
-                    }?.let { (it / doubleUpDensity.density - rowTitleBottom.value).coerceAtLeast(0f) }
-                        ?: nextTitleHeight
-                    val portraitClearance = portraitNextTitleClearance(xlScene.screenHeight.value,
-                        portraitAnchor, portraitBodyHeight, referenceTitleHeight)
-                    val trim = xlSummaryTrailingGapReduction(xlScene.screenHeight.value,
-                        xlScene.xlTop(row.key).value, (fullSummaryHeight ?: xlScene.estimatedXlHeight).value,
-                        nextTitleHeight, portraitClearance).dp
-                    SideEffect {
-                        XlNavigationTrace.event("TITLE_CLEARANCE") {
-                            "row=${row.key} reference=${portraitReference?.value?.key} portraitClearance=$portraitClearance " +
-                                "portraitAnchor=$portraitAnchor portraitBody=$portraitBodyHeight title=$nextTitleHeight " +
-                                "xlTop=${xlScene.xlTop(row.key).value} xlHeight=${fullSummaryHeight?.value} trim=${trim.value}"
+                val summaryGapReduction =
+                    if (row.isXl && row.showXlSummary &&
+                        row.key != carouselRows.lastOrNull()?.key) {
+                        val nextRow = carouselRows.getOrNull(
+                            carouselRows.indexOfFirst { it.key == row.key } + 1
+                        )
+                        with(doubleUpDensity) {
+                            val target = xlScene.portraitPeekTargetTopPx(nextRow?.key)
+                                ?: ((ordinaryRowTop.toPx() + 40.dp.toPx()).roundToInt() +
+                                    (portraitBaseHeight * 0.84f * 1.08f).roundToPx() +
+                                    24.dp.roundToPx())
+                            val natural = xlScene.xlTop(row.key).roundToPx() +
+                                (fullSummaryHeight ?: xlScene.estimatedXlHeight).roundToPx() +
+                                24.dp.roundToPx()
+                            val trimPx = (natural - target)
+                                .coerceAtMost(24.dp.roundToPx())
+                            XlNavigationTrace.event("TITLE_CLEARANCE") {
+                                "row=${row.key} targetPx=$target naturalPx=$natural trimPx=$trimPx"
+                            }
+                            trimPx.toDp()
                         }
-                    }
-                    with(doubleUpDensity) { trim.roundToPx().toDp() }
-                } else 0.dp
+                    } else 0.dp
                 if (row.isXl) SideEffect {
                     xlScene.summaryTrailingGapReductions[row.key] = summaryGapReduction
                     if (row.showXlSummary && fullSummaryHeight != null)
@@ -6860,7 +7315,13 @@ private fun EnhancedModernHomeRowsListBoundary(
                         xlScene.fixedFollowerTranslationPx
                     ) else 0f
                     val landing = xlScene.continuousLandingOffsetPx(row.key)
-                    translationY = follower + landing - if (row.isXl) XL_CONTENT_LIFT_DP.dp.toPx() else 0f
+                    val lift = if (row.isXl)
+                        xlScene.xlContentLiftForRowPx(
+                            rowIndex,
+                            doubleUpRenderedRows,
+                            XL_CONTENT_LIFT_DP.dp.toPx()
+                        ) else 0f
+                    translationY = follower + landing - lift
                     XlNavigationTrace.event("ROW_FOLLOWER_LAYER") { "row=${row.key} index=$rowIndex dy=$follower landing=$landing total=$translationY" }
                 } else Modifier
                 Box(modifier = trimTrailingGap.then(bodyTranslation).onGloballyPositioned { coordinates ->
@@ -6938,7 +7399,13 @@ private fun EnhancedModernHomeRowsListBoundary(
                 onItemFocus = gatedOnItemFocus,
                 onPreloadAdjacentItem = gatedOnPreloadAdjacentItem,
                 onCatalogSelectionFocused = gatedOnCatalogSelectionFocused,
-                onNavigateToDetail = wrappedOnNavigateToDetail,
+                onNavigateToDetail = remember(row.key, wrappedOnNavigateToDetail) {
+                    { itemId, itemType, addonBaseUrl ->
+                        wrappedOnNavigateToDetail(
+                            row.key, itemId, itemType, addonBaseUrl
+                        )
+                    }
+                },
                 onLoadMoreCatalog = onLoadMoreCatalog,
                 onBackdropInteraction = stableOnBackdropInteraction,
                 onExpandedCatalogFocusKeyChange = stableOnExpandedCatalogFocusKeyChange,

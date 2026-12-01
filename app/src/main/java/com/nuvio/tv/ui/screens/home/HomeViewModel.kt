@@ -170,6 +170,8 @@ class HomeViewModel @Inject constructor(
     internal val _fullCatalogRows = MutableStateFlow<List<CatalogRow>>(emptyList())
     val fullCatalogRows: StateFlow<List<CatalogRow>> = _fullCatalogRows.asStateFlow()
 
+    internal val detailsViewportStore =
+        HomeDetailsViewportStore()
     private val _focusState = MutableStateFlow(HomeScreenFocusState())
     val focusState: StateFlow<HomeScreenFocusState> = _focusState.asStateFlow()
 
@@ -2531,6 +2533,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun clearFocusState() {
+        detailsViewportStore.clear()
         _focusState.value = HomeScreenFocusState()
     }
 

@@ -1800,6 +1800,7 @@ private fun ModernHomeRoute(
         }
     }
     var isCarouselFocused by remember { mutableStateOf(false) }
+    var platformDownRequest by remember { mutableStateOf(0) }
     var keepPlatformRowVisibleForSidebar by remember {
         mutableStateOf(false)
     }
@@ -2032,9 +2033,11 @@ private fun ModernHomeRoute(
         },
         onPreloadAdjacentItem = preloadAdjacentItem,
         onSaveFocusState = saveModernFocusState,
+        detailsViewportStore = viewModel.detailsViewportStore,
         onAtTopChanged = { isAtTop = it },
         onCarouselOpenRequested = { isCarouselFocused = true },
         isCarouselFocused = isCarouselFocused,
+        platformDownRequest = platformDownRequest,
         selectedPlatformId = selectedPlatformId,
         aggregatePlatformsEnabled = aggregatePlatformsEnabled,
         showAllCatalogsOnHome = uiState.showAllCatalogsOnHome,
@@ -2095,6 +2098,7 @@ private fun ModernHomeRoute(
             if (held) platformDpadActivityAt.set(android.os.SystemClock.elapsedRealtime())
         },
         focusRequester = carouselFocusRequester,
+        onRequestRowsFocus = { platformDownRequest++ },
         fullWidthMode = fullWidthIconRowEnabled,
         dimOnRowExit =
             uiState.dimIconsOnRowExitEnabled &&

@@ -348,6 +348,7 @@ internal fun ModernCatalogRowItem(
     onExpandedCatalogFocusKeyChange: (String?) -> Unit,
     isNearRowEnd: Boolean = false,
     fixedXlGeometry: Boolean = false,
+    brandingItemKey: String = item.key,
     onUpPressed: (() -> Unit)? = null
 ) {
     val focusKey = payload.focusKey
@@ -575,6 +576,7 @@ internal fun ModernCatalogRowItem(
         useLandscapePosters = useLandscapePosters,
         perCatalogLandscape = perCatalogLandscape,
         keepLogoDuringTrailer = fixedXlGeometry,
+        brandingItemKey = brandingItemKey,
         heroMetadataLarge = heroMetadataLarge,
         showLabels = showLabels,
         cardCornerRadius = posterCardCornerRadius,
@@ -910,10 +912,18 @@ internal fun ModernRowSection(
             text = row.title,
             style = rowTitleStyle,
             color = NuvioColors.TextPrimary,
-            modifier = Modifier.onSizeChanged { onHeaderMeasured(it.height.toFloat()) }.padding(
-                start = 52.dp,
-                bottom = rowTitleBottom
-            )
+            modifier = Modifier
+                .onSizeChanged { onHeaderMeasured(it.height.toFloat()) }
+                .then(
+                    if (isFirstRow && !row.landscapePosters &&
+                        row.key != "continue_watching"
+                    ) Modifier.heightIn(min = 40.dp)
+                    else Modifier
+                )
+                .padding(
+                    start = 52.dp,
+                    bottom = rowTitleBottom
+                )
         )
 
         val isCwRow = row.key == "continue_watching"
@@ -1132,6 +1142,11 @@ internal fun ModernRowSection(
                 .collectLatest { (nonce, pendingKey, pendingIndex) ->
             val liveItems = currentRowState.value.items
             if (pendingKey != row.key) return@collectLatest
+
+            if (pendingRowFocus.verifiedCatalogRestorePending) {
+                return@collectLatest
+            }
+
             val targetIndex = (pendingIndex ?: 0)
                 .coerceIn(0, (liveItems.size - 1).coerceAtLeast(0))
             val targetItemKey = liveItems.getOrNull(targetIndex)?.key ?: return@collectLatest
@@ -1139,7 +1154,13 @@ internal fun ModernRowSection(
             var didFocus = false
             var attemptsRemaining = 20
 
+            fun requestStillCurrent(): Boolean =
+                pendingRowFocus.nonce == nonce &&
+                    pendingRowFocus.key == row.key &&
+                    pendingRowFocus.index == pendingIndex
+
             while (!didFocus && attemptsRemaining-- > 0) {
+                if (!requestStillCurrent()) return@collectLatest
                 // The row state normally survives navigation to Details.
                 // Restore focus in place first so returning does not reposition
                 // a row that already displays the correct item.
@@ -1156,6 +1177,8 @@ internal fun ModernRowSection(
                 }
             }
             if (!didFocus) {
+                if (!requestStillCurrent()) return@collectLatest
+
                 val fallbackIndex = targetIndex
                     .coerceIn(0, (liveItems.size - 1).coerceAtLeast(0))
                 val fallbackItemKey = liveItems.getOrNull(fallbackIndex)?.key
@@ -2557,6 +2580,7 @@ private fun ModernCarouselCard(
     useLandscapePosters: Boolean,
     perCatalogLandscape: Boolean,
     keepLogoDuringTrailer: Boolean = false,
+    brandingItemKey: String = item.key,
     heroMetadataLarge: Boolean,
     showLabels: Boolean,
     cardCornerRadius: Dp,
@@ -2912,14 +2936,14 @@ private fun ModernCarouselCard(
     // meta addon) can settle on a better/different URL after an earlier attempt already
     // populated a worse one (e.g. a transient network hiccup on a fallback tier) — so we
     // accept any new non-blank value that actually differs, not just the very first one.
-    val frozenLogoUrl = remember(item.key) { mutableStateOf(item.heroPreview.logo) }
+    val frozenLogoUrl = remember(brandingItemKey) { mutableStateOf(item.heroPreview.logo) }
     if (!item.heroPreview.logo.isNullOrBlank() && item.heroPreview.logo != frozenLogoUrl.value) {
         frozenLogoUrl.value = item.heroPreview.logo
     }
     val effectiveLogoUrl = frozenLogoUrl.value
 
     val logoModel = remember(
-        item.key,
+        brandingItemKey,
         effectiveLogoUrl,
         showHeavyOverlays
     ) {
@@ -2938,7 +2962,9 @@ private fun ModernCarouselCard(
             }
         }
     }
-    var landscapeLogoLoadFailed by remember(effectiveLogoUrl) {
+    var landscapeLogoLoadFailed by remember(
+        brandingItemKey, effectiveLogoUrl
+    ) {
         mutableStateOf(false)
     }
     // shouldPlayTrailerInCard: original = playTrailerInExpandedCard only.
@@ -2966,7 +2992,7 @@ private fun ModernCarouselCard(
     val hasLandscapeLogoInstant = useLandscapePosters &&
         !effectiveLogoUrl.isNullOrBlank() &&
         !landscapeLogoLoadFailed
-    val frozenHasLandscapeLogo = remember(item.key) { mutableStateOf(hasLandscapeLogoInstant) }
+    val frozenHasLandscapeLogo = remember(brandingItemKey) { mutableStateOf(hasLandscapeLogoInstant) }
     if (hasLandscapeLogoInstant && !frozenHasLandscapeLogo.value) {
         frozenHasLandscapeLogo.value = true
     }

@@ -300,6 +300,55 @@ class ModernHomeIntegrationTest {
         assertEquals("The metadata cannot correct its position after landing", resting.last(), resting.first(), 1f)
     }
 
+    @Test fun firstPortraitAndLaterPortraitExposeLandscapeTitleAtSameHeight() {
+        val rows = scenarioRows(5)
+        val keys = rows.map(::catalogRowKey)
+
+        mountScenario(HomeUiState(
+            catalogRows = rows,
+            isLoading = false,
+            catalogsReady = true,
+            skeletonReady = true,
+            layoutPreferencesReady = true,
+            enrichmentReadyRowKeys = keys.toSet(),
+            landscapeCatalogKeys = setOf(keys[1], keys[3]),
+            xlCatalogKeys = setOf(keys[4]),
+            modernLandscapePostersEnabled = false,
+            fullWidthIconRowEnabled = true,
+            aggregateStreamingPlatformsEnabled = true,
+            showAllCatalogsOnHome = true,
+            posterLabelsEnabled = false
+        ))
+
+        fun followingTitleTop(index: Int): Int {
+            val info = list.layoutInfo
+            val owner = info.visibleItemsInfo.first {
+                it.key == keys[index]
+            }
+            return owner.offset + info.beforeContentPadding +
+                owner.size + Math.round(24f * scene.density)
+        }
+
+        assertEquals(keys[0], scene.selection?.rowKey)
+        assertTrue(
+            "First portrait uses the normal 40dp header minimum",
+            checkNotNull(scene.headerHeights[keys[0]]) >= 40f * scene.density
+        )
+        val first = followingTitleTop(0)
+
+        repeat(2) {
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            advance(960)
+        }
+
+        assertEquals(keys[2], scene.selection?.rowKey)
+        assertEquals(
+            "First and subsequent portrait rows expose their next title at the identical pixel",
+            first,
+            followingTitleTop(2)
+        )
+    }
+
     @Test fun landscapeCwAndCompactXlShareAStableGapAndMetadataAnchor() = verifyContinueWatching(ContinueWatchingCardStyle.CARD, false, false)
     @Test fun landscapeCwAndSummaryXlShareAStableGapAndMetadataAnchor() = verifyContinueWatching(ContinueWatchingCardStyle.CARD, true, true)
     @Test fun wideCwAndCompactXlUseTheirMeasuredGeometry() = verifyContinueWatching(ContinueWatchingCardStyle.WIDE, false, true)

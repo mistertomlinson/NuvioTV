@@ -8,6 +8,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -186,47 +194,101 @@ internal fun recoverProviderNextUpSeedsFromWatchedHistory(
 ): List<WatchProgress> {
     if (providerSeeds.isEmpty() || watchedItems.isEmpty()) return providerSeeds
 
-    fun normalizedAliases(raw: String?): Set<String> {
-        val id = raw?.trim()?.lowercase()?.takeIf(String::isNotBlank)
-            ?: return emptySet()
-        return buildSet {
-            add(id)
-            if (id.startsWith("imdb:")) {
-                id.substringAfter(':').takeIf(String::isNotBlank)?.let(::add)
-            } else if (id.startsWith("tt")) {
-                add("imdb:$id")
+    // Recovery inputs are immutable snapshots for this calculation.
+    // Normalize each raw identity only once.
+    val normalizedCache = HashMap<String?, Set<String>>()
+
+    fun normalizedAliases(raw: String?): Set<String> =
+        normalizedCache.getOrPut(raw) {
+            val id = raw?.trim()?.lowercase()?.takeIf(String::isNotBlank)
+                ?: return@getOrPut emptySet()
+            buildSet {
+                add(id)
+                if (id.startsWith("imdb:")) {
+                    id.substringAfter(':')
+                        .takeIf(String::isNotBlank)?.let(::add)
+                } else if (id.startsWith("tt")) {
+                    add("imdb:$id")
+                }
+            }
+        }
+
+    // Index the existing identity graph without changing its rules.
+    // Ambiguous groups still provide no cross-ID authority.
+    val groups = ArrayList<Set<String>>()
+    val groupsByAlias = HashMap<String, MutableList<Int>>()
+
+    showIdSiblings.forEach { (groupId, siblings) ->
+        if ("__ambiguous__" in siblings) return@forEach
+
+        val group = buildSet {
+            addAll(normalizedAliases(groupId))
+            siblings.forEach { addAll(normalizedAliases(it)) }
+        }
+
+        val index = groups.size
+        groups.add(group)
+        group.forEach { alias ->
+            groupsByAlias.getOrPut(alias) {
+                mutableListOf()
+            }.add(index)
+        }
+    }
+
+    val seedAliases = HashMap<String, Set<String>>()
+
+    fun aliasesFor(contentId: String): Set<String> =
+        seedAliases.getOrPut(contentId) {
+            val aliases = linkedSetOf<String>()
+            val queue = ArrayDeque<String>()
+            val visitedGroups = HashSet<Int>()
+
+            fun enqueue(raw: String?) {
+                normalizedAliases(raw).forEach { alias ->
+                    if (aliases.add(alias)) queue.addLast(alias)
+                }
+            }
+
+            enqueue(contentId)
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                groupsByAlias[current].orEmpty().forEach { index ->
+                    if (visitedGroups.add(index)) {
+                        groups[index].forEach(::enqueue)
+                    }
+                }
+            }
+            aliases
+        }
+
+    // Index eligible watched episodes once, rather than scanning
+    // the entire watched history for every provider seed.
+    val watchedByAlias =
+        HashMap<String, MutableList<IndexedValue<WatchedItem>>>()
+
+    watchedItems.withIndex().forEach { entry ->
+        val watched = entry.value
+        val isSeries =
+            watched.contentType.equals("series", ignoreCase = true) ||
+                watched.contentType.equals("tv", ignoreCase = true)
+
+        if (isSeries && watched.season != null &&
+            watched.episode != null && watched.season != 0) {
+            normalizedAliases(watched.contentId).forEach { alias ->
+                watchedByAlias.getOrPut(alias) {
+                    mutableListOf()
+                }.add(entry)
             }
         }
     }
 
-    fun aliasesFor(contentId: String): Set<String> {
-        val aliases = linkedSetOf<String>()
-        val queue = ArrayDeque<String>()
-
-        fun enqueue(raw: String?) {
-            normalizedAliases(raw).forEach { alias ->
-                if (aliases.add(alias)) queue.addLast(alias)
-            }
-        }
-
-        enqueue(contentId)
-        while (queue.isNotEmpty()) {
-            val current = queue.removeFirst()
-            showIdSiblings.forEach { (groupId, siblings) ->
-                // Ambiguous groups intentionally do not provide cross-ID authority.
-                if ("__ambiguous__" in siblings) return@forEach
-
-                val groupAliases = buildSet {
-                    addAll(normalizedAliases(groupId))
-                    siblings.forEach { sibling -> addAll(normalizedAliases(sibling)) }
-                }
-                if (current in groupAliases || groupAliases.any { it in aliases }) {
-                    groupAliases.forEach(::enqueue)
-                }
-            }
-        }
-        return aliases
-    }
+    // Preserve the original maxWithOrNull ordering, including
+    // first-in-history precedence for otherwise equal candidates.
+    val recoveryOrder = compareBy<IndexedValue<WatchedItem>>(
+        { it.value.season ?: -1 },
+        { it.value.episode ?: -1 }
+    ).thenBy { it.value.watchedAt }
+        .thenByDescending { it.index }
 
     return providerSeeds.map { providerSeed ->
         val seedSeason = providerSeed.season
@@ -240,27 +302,19 @@ internal fun recoverProviderNextUpSeedsFromWatchedHistory(
         }
 
         val aliases = aliasesFor(providerSeed.contentId)
-        val recovered = watchedItems
-            .asSequence()
-            .filter { watched ->
-                (watched.contentType.equals("series", ignoreCase = true) ||
-                    watched.contentType.equals("tv", ignoreCase = true)) &&
-                    watched.season != null &&
-                    watched.episode != null &&
-                    watched.season != 0 &&
-                    watched.watchedAt > providerSeed.lastWatched &&
-                    normalizedAliases(watched.contentId).any { it in aliases }
-            }
-            .filter { watched ->
+        val recovered = aliases.asSequence()
+            .flatMap { watchedByAlias[it].orEmpty().asSequence() }
+            .filter { entry ->
+                val watched = entry.value
                 val season = requireNotNull(watched.season)
                 val episode = requireNotNull(watched.episode)
-                season > seedSeason ||
-                    (season == seedSeason && episode > seedEpisode)
+
+                watched.watchedAt > providerSeed.lastWatched &&
+                    (season > seedSeason ||
+                        (season == seedSeason && episode > seedEpisode))
             }
-            .maxWithOrNull(
-                compareBy<WatchedItem>({ it.season ?: -1 }, { it.episode ?: -1 })
-                    .thenBy(WatchedItem::watchedAt)
-            ) ?: return@map providerSeed
+            .maxWithOrNull(recoveryOrder)
+            ?.value ?: return@map providerSeed
 
         providerSeed.copy(
             season = recovered.season,
@@ -271,29 +325,116 @@ internal fun recoverProviderNextUpSeedsFromWatchedHistory(
     }.sortedByDescending(WatchProgress::lastWatched)
 }
 
+internal data class DurableNextUpRecoveryInputs(
+    val providerSeeds: List<WatchProgress>,
+    val watchedItems: List<WatchedItem>,
+    val showIdSiblings: Map<String, Set<String>>
+)
+
+/*
+ * This caches only a pure recovery calculation, not the final
+ * Continue Watching / Next Up projection.
+ *
+ * No TTL, replayed Flow, persistent cache or optimistic-state cache.
+ * Any difference in the complete recovery inputs invalidates reuse.
+ */
+internal class DurableNextUpRecoveryCache(
+    private val recover: suspend (DurableNextUpRecoveryInputs) ->
+        List<WatchProgress> = { input ->
+        recoverProviderNextUpSeedsFromWatchedHistory(
+            providerSeeds = input.providerSeeds,
+            watchedItems = input.watchedItems,
+            showIdSiblings = input.showIdSiblings
+        )
+    }
+) {
+    private data class Entry(
+        val inputs: DurableNextUpRecoveryInputs,
+        val result: List<WatchProgress>
+    )
+
+    private val mutex = Mutex()
+    private var cached: Entry? = null
+
+    suspend fun resolve(
+        input: DurableNextUpRecoveryInputs
+    ): List<WatchProgress> = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+
+            // Retain independent snapshots, not mutable references
+            // to the provider's collection containers.
+            val snapshot = input.copy(
+                providerSeeds = input.providerSeeds.toList(),
+                watchedItems = input.watchedItems.toList(),
+                showIdSiblings = input.showIdSiblings.mapValues {
+                    it.value.toSet()
+                }
+            )
+
+            cached?.takeIf {
+                it.inputs == snapshot
+            }?.let {
+                return@withLock it.result
+            }
+
+            val result = recover(snapshot)
+
+            // A superseded or cancelled request cannot publish or
+            // populate the cache after its calculation completes.
+            currentCoroutineContext().ensureActive()
+
+            cached = Entry(snapshot, result)
+            result
+        }
+    }
+}
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+internal fun observeDurableNextUpRecovery(
+    providerSeeds: Flow<List<WatchProgress>>,
+    watchedHistory: Flow<List<WatchedItem>>,
+    showIdSiblings: suspend () -> Map<String, Set<String>>,
+    cache: DurableNextUpRecoveryCache
+): Flow<List<WatchProgress>> =
+    combine(
+        providerSeeds,
+        watchedHistory
+    ) { seeds, history ->
+        seeds to history
+    }.mapLatest { (seeds, history) ->
+        val siblings = try {
+            showIdSiblings()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+
+        cache.resolve(
+            DurableNextUpRecoveryInputs(
+                providerSeeds = seeds,
+                watchedItems = history,
+                showIdSiblings = siblings
+            )
+        )
+    }.buffer(0).distinctUntilChanged()
+
 private class DurableNextUpRecoveryTrackingProgressProvider(
     private val delegate: TrackingProgressProvider,
     watchedItemsPreferences: WatchedItemsPreferences
 ) : TrackingProgressProvider by delegate {
-    override val nextUpSeeds: Flow<List<WatchProgress>> =
-        combine(
-            delegate.nextUpSeeds,
-            watchedItemsPreferences.allItems
-        ) { providerSeeds, watchedItems ->
-            val siblings = try {
-                delegate.showIdSiblings()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Throwable) {
-                emptyMap()
-            }
 
-            recoverProviderNextUpSeedsFromWatchedHistory(
-                providerSeeds = providerSeeds,
-                watchedItems = watchedItems,
-                showIdSiblings = siblings
-            )
-        }.distinctUntilChanged()
+    // Separate cache for each provider wrapper.
+    private val recoveryCache = DurableNextUpRecoveryCache()
+
+    override val nextUpSeeds: Flow<List<WatchProgress>> =
+        observeDurableNextUpRecovery(
+            providerSeeds = delegate.nextUpSeeds,
+            watchedHistory = watchedItemsPreferences.allItems,
+            showIdSiblings = { delegate.showIdSiblings() },
+            cache = recoveryCache
+        )
 }
 
 @Singleton

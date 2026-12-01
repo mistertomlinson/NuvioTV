@@ -31,6 +31,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.foundation.lazy.LazyColumn
@@ -972,17 +974,27 @@ private fun CatalogOrderCard(
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = item.addonName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NuvioColors.TextSecondary
-                )
-                if (item.isDisabled) {
-                    Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (item.isDisabled) {
+                        Text(
+                            text = stringResource(
+                                R.string.catalog_order_disabled_on_home
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NuvioColors.Error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
-                        text = stringResource(R.string.catalog_order_disabled_on_home),
+                        text = item.addonName,
                         style = MaterialTheme.typography.bodySmall,
-                        color = NuvioColors.Error
+                        color = NuvioColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1140,7 +1152,24 @@ private fun CatalogOrderCard(
                     ),
                     shape = ButtonDefaults.shape(RoundedCornerShape(12.dp))
                 ) {
-                    Text(text = if (item.isDisabled) stringResource(R.string.catalog_order_enable) else stringResource(R.string.catalog_order_disable))
+                    val enableText =
+                        stringResource(R.string.catalog_order_enable)
+                    val disableText =
+                        stringResource(R.string.catalog_order_disable)
+
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (item.isDisabled)
+                                enableText else disableText
+                        )
+                        Text(
+                            text = if (item.isDisabled)
+                                disableText else enableText,
+                            modifier = Modifier
+                                .graphicsLayer { alpha = 0f }
+                                .clearAndSetSemantics { }
+                        )
+                    }
                 }
             }
         }

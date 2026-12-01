@@ -17,6 +17,7 @@ internal data class XlArtworkFrame(val rowKey: String, val itemKey: String, val 
 internal class XlArtworkPresentation {
     val renderers = mutableStateMapOf<String, Boolean>()
     var frame by mutableStateOf<XlArtworkFrame?>(null)
+    var heldHorizontalRowKey by mutableStateOf<String?>(null)
     fun ready(rowKey: String, itemKey: String, backdropUrl: String?): Boolean =
         renderers[rowKey] != true || frame == XlArtworkFrame(rowKey, itemKey, backdropUrl)
 }

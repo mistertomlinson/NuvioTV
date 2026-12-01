@@ -170,6 +170,48 @@ internal class PendingRowFocusHolder {
     var index by mutableStateOf<Int?>(null)
     var suppressBringIntoView by mutableStateOf(false)
     var nonce by mutableIntStateOf(0)
+
+    var savedRestoreNonce by mutableIntStateOf(-1)
+
+    val savedRestorePending: Boolean
+        get() = key != null &&
+            index != null &&
+            savedRestoreNonce == nonce
+
+    val verifiedCatalogRestorePending: Boolean
+        get() = savedRestorePending &&
+            key != "continue_watching"
+
+    private var confirmedRowKey: String? = null
+    private var confirmedItemIndex: Int? = null
+
+    fun clearConfirmedFocus() {
+        confirmedRowKey = null
+        confirmedItemIndex = null
+    }
+
+    fun recordConfirmedFocus(rowKey: String, itemIndex: Int) {
+        confirmedRowKey = rowKey
+        confirmedItemIndex = itemIndex
+    }
+
+    fun matchesConfirmedCatalogRestore(expectedNonce: Int): Boolean =
+        verifiedCatalogRestorePending &&
+            nonce == expectedNonce &&
+            confirmedRowKey == key &&
+            confirmedItemIndex == index
+
+    fun finishVerifiedCatalogRestore(expectedNonce: Int): Boolean {
+        if (!verifiedCatalogRestorePending ||
+            nonce != expectedNonce
+        ) return false
+
+        savedRestoreNonce = -1
+        key = null
+        index = null
+        suppressBringIntoView = false
+        return true
+    }
 }
 
 @Stable

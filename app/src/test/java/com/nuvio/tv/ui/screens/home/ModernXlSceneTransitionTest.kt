@@ -72,7 +72,8 @@ class ModernXlSceneTransitionTest {
         if (::activity.isInitialized) compose.runOnUiThread { activity.pause().stop().destroy() }
     }
 
-    private fun content(start: Int = 1, summary: Boolean = true, header: Int = 40, fullWidth: Boolean = false, freezeHero: Boolean = false, metadataTop: Int = 24, shortMetadata: Boolean = false, paintFocusedState: Boolean = false, landscapeFollower: Boolean = false, ordinaryPosterHeight: androidx.compose.ui.unit.Dp = 200.dp, landscapeAboveXl: Boolean = false, backdropIdle: (() -> Boolean)? = null) {
+    private fun content(start: Int = 1, summary: Boolean = true, header: Int = 40, fullWidth: Boolean = false, freezeHero: Boolean = false, metadataTop: Int = 24, shortMetadata: Boolean = false, paintFocusedState: Boolean = false, landscapeFollower: Boolean = false, ordinaryPosterHeight: androidx.compose.ui.unit.Dp = 200.dp, landscapeAboveXl: Boolean = false, backdropIdle: (() -> Boolean)? = null,
+        changingLandscapeHeight: State<androidx.compose.ui.unit.Dp>? = null) {
         rows = listOf(row("Earlier", 0), row("A", 1, description = if (shortMetadata) "" else "Synopsis A").copy(landscapePosters = landscapeAboveXl), row("XL", 2, true, summary), row("C", 3).copy(landscapePosters = landscapeFollower), row("D", 4))
         scene = XlSceneState(rows[start].sceneSelection(0, start), rows).apply {
             fullWidthIcons = fullWidth
@@ -146,7 +147,10 @@ class ModernXlSceneTransitionTest {
                                         Text(row.title, Modifier.onSizeChanged { scene.headerHeights[row.key] = it.height.toFloat() }.height(header.dp).padding(start = 52.dp).testTag("heading-${row.key}"))
                                         val paintedFocus = if (paintFocusedState) remember { mutableStateOf(false) } else null
                                         Box(Modifier.padding(start = 52.dp).width(700.dp)
-                                            .height(if (row.isXl) 244.dp else ordinaryPosterHeight)
+                                            .height(if (row.isXl) 244.dp
+                                                else if (row.key == "A" && changingLandscapeHeight != null)
+                                                    changingLandscapeHeight.value
+                                                else ordinaryPosterHeight)
                                             .background(if (paintedFocus?.value == true) Color.Cyan else if (row.isXl) Color.Magenta else Color.Blue)
                                             .focusRequester(requesters[index])
                                             .onFocusChanged {
@@ -593,6 +597,23 @@ class ModernXlSceneTransitionTest {
         assertEquals(0f, scene.landscapePreXlCompression["XL"] ?: -1f, 0.001f)
         assertEquals(54f, y("heading-XL"), 2f)
         assertEquals(measuredGap, scene.gapPx("XL"))
+    }
+
+    @Test fun landscapeCollapseDuringEntryDoesNotOverscrollXl() {
+        val height = mutableStateOf(160.dp)
+        content(start = 1, landscapeAboveXl = true,
+            ordinaryPosterHeight = 120.dp,
+            changingLandscapeHeight = height)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertNotNull(scene.verticalMotion)
+        advance(48)
+        compose.runOnIdle { height.value = 140.dp }
+        advance(48)
+        compose.runOnIdle { height.value = 120.dp }
+        settle()
+        assertEquals("XL", scene.selection?.rowKey)
+        assertEquals("Landing must account for the collapsing card",
+            54f, y("heading-XL"), 2f)
     }
 
     @Test fun restoredLandscapeAboveXlStartsWithOrdinarySpacing() {

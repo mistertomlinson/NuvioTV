@@ -482,12 +482,11 @@ internal fun SeasonalEffectsOverlayHost(
     val appInForeground = LocalAppInForeground.current
 
     val christmasActive =
-        remember(
-            config,
-            appInForeground
-        ) {
-            config.isChristmasActive()
-        }
+        rememberChristmasActive(
+            config = config,
+            appInForeground = appInForeground,
+            visibilityKey = visible
+        )
 
     /*
      * OFF tears the snow Popup/SurfaceView down completely. When the effect is
@@ -609,7 +608,11 @@ private fun DedicatedSnowSurface(
         }
     }
 
-    androidx.compose.runtime.key(surfaceRecoveryGeneration) {
+    androidx.compose.runtime.key(
+        snowState,
+        surfaceRecoveryGeneration,
+        context
+    ) {
         AndroidView(
             factory = { view },
             modifier = Modifier.fillMaxSize(),

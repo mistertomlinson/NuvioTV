@@ -167,6 +167,18 @@ private fun resolveDetailReturnEpisodeFocusTarget(
     return orderedEpisodes[matchedIndex]
 }
 
+internal fun detailsBackdropImageRequest(
+    context: android.content.Context,
+    url: String?,
+    widthPx: Int,
+    heightPx: Int
+): ImageRequest = ImageRequest.Builder(context)
+    .data(url)
+    .size(widthPx, heightPx)
+    .scale(coil.size.Scale.FILL)
+    .crossfade(false)
+    .build()
+
 private const val USER_INTERACTION_DISPATCH_DEBOUNCE_MS = 120L
 
 private fun applyDither(bmp: android.graphics.Bitmap) {
@@ -292,6 +304,7 @@ fun MetaDetailsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(NuvioColors.Background)
             .then(
                 if (
                     watchedRatingBlurEnabled &&
@@ -1420,11 +1433,12 @@ private fun MetaDetailsContent(
         backdropWidthPx,
         backdropHeightPx
     ) {
-        ImageRequest.Builder(localContext)
-            .data(resolvedBackdropUrl)
-            .crossfade(true)
-            .size(width = backdropWidthPx, height = backdropHeightPx)
-            .build()
+        detailsBackdropImageRequest(
+            localContext,
+            resolvedBackdropUrl,
+            backdropWidthPx,
+            backdropHeightPx
+        )
     }
 
     val leftGradientBitmap = remember(backgroundColor, backdropWidthPx, backdropHeightPx) {
@@ -2062,14 +2076,30 @@ private fun BackdropLayer(
         animationSpec = tween(durationMillis = 300),
         label = "bottomGradientFade"
     )
+    var imageReady by remember(backdropRequest) {
+        mutableStateOf(false)
+    }
+    val imageReveal = remember(backdropRequest) {
+        androidx.compose.animation.core.Animatable(0f)
+    }
+    LaunchedEffect(imageReveal, imageReady) {
+        if (imageReady) {
+            imageReveal.animateTo(
+                1f,
+                animationSpec = tween(durationMillis = 200)
+            )
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         AsyncImage(
             model = backdropRequest,
             contentDescription = null,
-            modifier = if (isTrailerPlaying || backdropAlphaState.value < 1f) {
-                Modifier.fillMaxSize().graphicsLayer { alpha = backdropAlphaState.value }
-            } else {
-                Modifier.fillMaxSize()
+            onSuccess = {
+                imageReady = true
+            },
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                alpha = backdropAlphaState.value * imageReveal.value
             },
             contentScale = ContentScale.Crop,
             alignment =

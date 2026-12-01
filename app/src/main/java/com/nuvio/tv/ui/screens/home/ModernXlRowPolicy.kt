@@ -129,6 +129,37 @@ internal class XlRankTrack(
         return (low - 1).coerceAtLeast(0)
     }
 
+    val precedingPortraitRight: Float
+        get() = featuredLeft - 12f
+
+    fun precedingPortraitRightForRank(featuredIndex: Int): Float =
+        numberLeft(featuredIndex, featuredLeft) - 12f
+
+    /**
+     * The left runway excludes the currently featured cell.
+     * Interpolate the preceding cell's origin from the same
+     * motion clock used by the right runway.
+     */
+    fun precedingOrigin(origin: Float): Float {
+        val cell = firstPortrait(origin)
+        if (cell == 0) return 0f
+
+        val start = prefix[cell]
+        val end = prefix[cell + 1]
+        val fraction =
+            ((origin - start) / (end - start)).coerceIn(0f, 1f)
+
+        val previousStart = prefix[cell - 1]
+        return previousStart + (start - previousStart) * fraction
+    }
+
+    fun precedingPortraitLeftAtOrigin(
+        index: Int,
+        origin: Float
+    ): Float =
+        precedingPortraitRight - portraitWidth +
+            prefix[index + 1] - precedingOrigin(origin)
+
     fun numberLeft(index: Int, posterLeft: Float): Float = posterLeft - outside[index]
 }
 

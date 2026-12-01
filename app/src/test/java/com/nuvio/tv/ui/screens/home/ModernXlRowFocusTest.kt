@@ -180,6 +180,104 @@ class ModernXlRowFocusTest {
         compose.runOnIdle { assertEquals("id-1", detailsId); assertEquals(0, sidebarOpens) }
     }
 
+    @Test fun precedingPortraitUsesTheLeftGutterWithoutMovingFocus() {
+        content()
+
+        val featured = "xl-featured-test-xl"
+        val initialLeft = compose.onNodeWithTag(featured)
+            .fetchSemanticsNode().boundsInRoot.left
+        val initialFocus = compose.onNode(isFocused())
+            .fetchSemanticsNode().id
+
+        compose.onNodeWithTag(
+            "xl-preceding-test-xl-0",
+            useUnmergedTree = true
+        ).assertDoesNotExist()
+
+        tap(KeyEvent.KEYCODE_DPAD_RIGHT)
+
+        assertXlFocus(1)
+
+        compose.onNodeWithTag(
+            "xl-preceding-test-xl-0",
+            useUnmergedTree = true
+        ).assertExists()
+
+        assertEquals(
+            initialLeft,
+            compose.onNodeWithTag(featured)
+                .fetchSemanticsNode().boundsInRoot.left,
+            0.01f
+        )
+
+        assertEquals(
+            initialFocus,
+            compose.onNode(isFocused()).fetchSemanticsNode().id
+        )
+
+        tap(KeyEvent.KEYCODE_DPAD_LEFT)
+
+        assertXlFocus(0)
+
+        compose.onNodeWithTag(
+            "xl-preceding-test-xl-0",
+            useUnmergedTree = true
+        ).assertDoesNotExist()
+    }
+
+    @Test fun heldHorizontalNavigationFreezesMetadataButNotArtwork() {
+        rowState.value = row().let { original ->
+            original.copy(
+                items = original.items.mapIndexed { index, item ->
+                    item.copy(
+                        heroPreview = item.heroPreview.copy(
+                            comingSoonText = "DECEMBER ${index + 1}"
+                        )
+                    )
+                }
+            )
+        }
+
+        content(fast = true)
+
+        // A normal initial key press remains immediate.
+        down(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertXlFocus(1)
+
+        val admittedFrame = compose.runOnIdle { artwork.frame }
+
+        compose.onNodeWithText("DECEMBER 2").assertExists()
+
+        repeat(3) { index ->
+            down(KeyEvent.KEYCODE_DPAD_RIGHT, index + 1)
+            assertXlFocus(index + 2)
+            assertEquals(index + 2, artworkIndex())
+
+            compose.runOnIdle {
+                assertEquals(admittedFrame, artwork.frame)
+                assertEquals("test-xl", artwork.heldHorizontalRowKey)
+            }
+
+            compose.onNodeWithText("DECEMBER 2").assertExists()
+        }
+
+        up(KeyEvent.KEYCODE_DPAD_RIGHT)
+
+        compose.runOnIdle {
+            assertNull(artwork.heldHorizontalRowKey)
+            assertEquals("item-4", artwork.frame?.itemKey)
+        }
+
+        compose.onNodeWithText("DECEMBER 5").assertExists()
+        assertEquals(4, artworkIndex())
+
+        // An independent tap must not inherit the hold.
+        tap(KeyEvent.KEYCODE_DPAD_RIGHT)
+
+        assertXlFocus(5)
+        compose.onNodeWithText("DECEMBER 6").assertExists()
+    }
+
     @Test fun heldHorizontalKeysStayInXlDuringPortraitAnimation() {
         rowState.value = row().copy(numberStyle = NumberStyle.OUTLINE)
         content(fast = true)

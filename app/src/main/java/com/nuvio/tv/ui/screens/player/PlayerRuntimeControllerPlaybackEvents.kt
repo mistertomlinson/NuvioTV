@@ -145,16 +145,13 @@ internal fun PlayerRuntimeController.saveWatchProgressIfNeeded() {
     }
 }
 
-internal fun PlayerRuntimeController.saveWatchProgress(
-    creditBoundaryGraceMs: Long = 0L
-) {
+internal fun PlayerRuntimeController.saveWatchProgress() {
     if (!hasRenderedFirstFrame) return
     val currentPosition = _exoPlayer?.currentPosition ?: return
     val duration = getEffectiveDuration(currentPosition)
     saveWatchProgressInternal(
         position = currentPosition,
-        duration = duration,
-        creditBoundaryGraceMs = creditBoundaryGraceMs
+        duration = duration
     )
 }
 
@@ -189,8 +186,7 @@ internal fun PlayerRuntimeController.getEffectiveDuration(position: Long): Long 
 internal fun PlayerRuntimeController.saveWatchProgressInternal(
     position: Long,
     duration: Long,
-    syncRemote: Boolean = true,
-    creditBoundaryGraceMs: Long = 0L
+    syncRemote: Boolean = true
 ) {
     
     if (contentId.isNullOrEmpty() || contentType.isNullOrEmpty()) return
@@ -223,8 +219,7 @@ internal fun PlayerRuntimeController.saveWatchProgressInternal(
             durationMs = duration,
             playbackEnded =
                 _exoPlayer?.playbackState == Player.STATE_ENDED ||
-                    _uiState.value.playbackEnded,
-            creditBoundaryGraceMs = creditBoundaryGraceMs
+                    _uiState.value.playbackEnded
         )
 
     // Capture the current episode before coroutine dispatch. Autoplay can
@@ -462,9 +457,7 @@ internal fun PlayerRuntimeController.emitCompletionScrobbleStop(progressPercent:
     emitScrobbleStop(progressPercent = maxOf(progressPercent, 80f))
 }
 
-internal fun PlayerRuntimeController.emitStopScrobbleForCurrentProgress(
-    creditBoundaryGraceMs: Long = 0L
-) {
+internal fun PlayerRuntimeController.emitStopScrobbleForCurrentProgress() {
     val player = _exoPlayer ?: return
     val position = player.currentPosition.coerceAtLeast(0L)
     val duration = getEffectiveDuration(position)
@@ -476,8 +469,7 @@ internal fun PlayerRuntimeController.emitStopScrobbleForCurrentProgress(
             durationMs = duration,
             playbackEnded =
                 player.playbackState == Player.STATE_ENDED ||
-                    _uiState.value.playbackEnded,
-            creditBoundaryGraceMs = creditBoundaryGraceMs
+                    _uiState.value.playbackEnded
         )
 
     if (shouldComplete) {
@@ -490,15 +482,9 @@ internal fun PlayerRuntimeController.emitStopScrobbleForCurrentProgress(
     }
 }
 
-internal fun PlayerRuntimeController.flushPlaybackSnapshotForSwitchOrExit(
-    creditBoundaryGraceMs: Long = 0L
-) {
-    emitStopScrobbleForCurrentProgress(
-        creditBoundaryGraceMs = creditBoundaryGraceMs
-    )
-    saveWatchProgress(
-        creditBoundaryGraceMs = creditBoundaryGraceMs
-    )
+internal fun PlayerRuntimeController.flushPlaybackSnapshotForSwitchOrExit() {
+    emitStopScrobbleForCurrentProgress()
+    saveWatchProgress()
 }
 
 internal fun PlayerRuntimeController.emitSeekScrobbleRestart(

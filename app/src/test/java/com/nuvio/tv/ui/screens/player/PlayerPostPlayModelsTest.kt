@@ -330,7 +330,7 @@ class PlayerPostPlayModelsTest {
     }
 
     @Test
-    fun `movie back gets two minute grace before known initial credits`() {
+    fun `movie back requires known initial credits boundary`() {
         val state = PlayerUiState(
             contentType = "movie",
             creditTiming = CreditTimingUiState(
@@ -341,7 +341,9 @@ class PlayerPostPlayModelsTest {
         )
 
         assertFalse(shouldStartManualEndAction(state, 479_999L, 700_000L))
-        assertTrue(shouldStartManualEndAction(state, 480_000L, 700_000L))
+        assertFalse(shouldStartManualEndAction(state, 480_000L, 700_000L))
+        assertFalse(shouldStartManualEndAction(state, 599_999L, 700_000L))
+        assertTrue(shouldStartManualEndAction(state, 600_000L, 700_000L))
     }
 
     @Test
@@ -606,7 +608,7 @@ class PlayerPostPlayModelsTest {
     }
 
     @Test
-    fun `series finale back uses initial credits with two minute grace`() {
+    fun `series finale back requires initial credits boundary`() {
         val episodes = listOf(
             episode(season = 1, number = 1),
             episode(season = 1, number = 2)
@@ -631,11 +633,13 @@ class PlayerPostPlayModelsTest {
         )
 
         assertFalse(shouldStartManualEndAction(state, 479_999L, 700_000L))
-        assertTrue(shouldStartManualEndAction(state, 480_000L, 700_000L))
+        assertFalse(shouldStartManualEndAction(state, 480_000L, 700_000L))
+        assertFalse(shouldStartManualEndAction(state, 599_999L, 700_000L))
+        assertTrue(shouldStartManualEndAction(state, 600_000L, 700_000L))
     }
 
     @Test
-    fun `series finale running analyzer uses cached initial timing with grace`() {
+    fun `series finale running analyzer requires cached initial boundary`() {
         val episodes = listOf(
             episode(season = 1, number = 1),
             episode(season = 1, number = 2)
@@ -653,7 +657,9 @@ class PlayerPostPlayModelsTest {
         )
 
         assertFalse(shouldStartManualEndAction(state, 479_999L, 700_000L))
-        assertTrue(shouldStartManualEndAction(state, 480_000L, 700_000L))
+        assertFalse(shouldStartManualEndAction(state, 480_000L, 700_000L))
+        assertFalse(shouldStartManualEndAction(state, 599_999L, 700_000L))
+        assertTrue(shouldStartManualEndAction(state, 600_000L, 700_000L))
     }
 
     @Test

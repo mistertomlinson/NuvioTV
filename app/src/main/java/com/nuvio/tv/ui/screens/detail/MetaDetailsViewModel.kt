@@ -923,6 +923,27 @@ class MetaDetailsViewModel @Inject constructor(
             editionRoute
         )
         android.util.Log.d("BackdropDebug", "after enrichment: background=${enriched.background} detailBackdrop=${enriched.detailBackdrop} originalBackground=${enriched.originalBackground}")
+        val artworkUrl = enriched.detailBackdrop
+            ?: enriched.originalBackground
+            ?: enriched.backdropUrl
+            ?: enriched.poster
+
+        if (!artworkUrl.isNullOrBlank()) {
+            val resources = context.resources
+            val density = resources.displayMetrics.density
+            val configuration = resources.configuration
+            val widthPx = Math.round(configuration.screenWidthDp * density)
+                .coerceAtLeast(1)
+            val heightPx = Math.round(configuration.screenHeightDp * density)
+                .coerceAtLeast(1)
+
+            coil.Coil.imageLoader(context).enqueue(
+                detailsBackdropImageRequest(
+                    context, artworkUrl, widthPx, heightPx
+                )
+            )
+        }
+
         // Resolve MDBList state before Details becomes visible.
         // MDBList-specific layout exists only when the integration is enabled,
         // configured with an API key, and has at least one provider enabled.

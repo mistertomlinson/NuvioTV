@@ -7,6 +7,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import com.nuvio.tv.domain.model.SeasonalEffectsConfig
+import com.nuvio.tv.domain.model.HolidayMode
+import java.time.LocalDate
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -238,6 +242,36 @@ private fun buildHolidayBulbAtlas(): ImageBitmap {
  * Holiday Effects OFF immediately restores the normal Nuvio focus ring.
  */
 @Composable
+internal fun rememberChristmasActive(
+    config: SeasonalEffectsConfig,
+    appInForeground: Boolean,
+    visibilityKey: Boolean = true
+): Boolean {
+    var date by remember(appInForeground, visibilityKey) {
+        mutableStateOf(LocalDate.now())
+    }
+
+    LaunchedEffect(
+        config.holidayMode,
+        appInForeground,
+        visibilityKey
+    ) {
+        date = LocalDate.now()
+
+        if (appInForeground &&
+            config.holidayMode == HolidayMode.AUTOMATIC
+        ) {
+            while (isActive) {
+                delay(60_000L)
+                date = LocalDate.now()
+            }
+        }
+    }
+
+    return config.isChristmasActive(date)
+}
+
+@Composable
 internal fun Modifier.holidaySegmentedFocusBorder(
     cornerRadius: Dp,
     bulbSpacing: Dp = 11.dp,
@@ -249,12 +283,10 @@ internal fun Modifier.holidaySegmentedFocusBorder(
     val appInForeground = LocalAppInForeground.current
 
     val christmasActive =
-        remember(
-            config,
-            appInForeground
-        ) {
-            config.isChristmasActive()
-        }
+        rememberChristmasActive(
+            config = config,
+            appInForeground = appInForeground
+        )
 
     if (!christmasActive) {
         return border(
@@ -1112,13 +1144,13 @@ internal fun Modifier.holidaySegmentedFocusBorder(
                 /*
                  * Approved TV tuning:
                  *
-                 * Resting bulbs stay at 75% brightness. At full influence the
+                 * Resting bulbs stay at 65% brightness. At full influence the
                  * base sprite reaches 100%, then receives the same 38% cached
                  * glow boost used by the approved bright state.
                  */
                 val baseAlpha =
-                    0.75f +
-                        0.25f *
+                    0.65f +
+                        0.35f *
                             influence
 
                 val boostAlpha =

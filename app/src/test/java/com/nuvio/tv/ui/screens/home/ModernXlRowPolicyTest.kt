@@ -33,6 +33,81 @@ class ModernXlRowPolicyTest {
             assertEquals(x+XL_RANK_OVERLAP_DP,t.numberLeft(i,x)+widths[i],0.001f)
         }
     }
+    @Test fun `preceding portraits reserve the featured rank width and gap`() {
+        val track = XlRankTrack(
+            160f,
+            floatArrayOf(0f, 24f, 36f, 48f, 60f)
+        )
+
+        assertEquals(40f, track.precedingPortraitRightForRank(0), 0.001f)
+        assertEquals(24f, track.precedingPortraitRightForRank(1), 0.001f)
+        assertEquals(12f, track.precedingPortraitRightForRank(2), 0.001f)
+        assertEquals(0f, track.precedingPortraitRightForRank(3), 0.001f)
+        assertTrue(track.precedingPortraitRightForRank(4) < 0f)
+
+        for (index in track.textWidths.indices) {
+            assertEquals(
+                12f,
+                track.numberLeft(index, track.featuredLeft) -
+                    track.precedingPortraitRightForRank(index),
+                0.001f
+            )
+        }
+
+        assertEquals(52f, track.featuredLeft, 0.001f)
+    }
+
+    @Test fun `preceding portrait ends twelve dp before the featured slot`() {
+        for (widths in listOf(
+            FloatArray(20),
+            FloatArray(20) { 24f + it }
+        )) {
+            val track = XlRankTrack(160f, widths)
+
+            for (selected in 1 until widths.size) {
+                val previousRight =
+                    track.precedingPortraitLeftAtOrigin(
+                        selected - 1,
+                        track.origin(selected)
+                    ) + 160f
+
+                assertEquals(
+                    track.featuredLeft - 12f,
+                    previousRight,
+                    0.001f
+                )
+
+                if (selected > 1) {
+                    val earlierRight =
+                        track.precedingPortraitLeftAtOrigin(
+                            selected - 2,
+                            track.origin(selected)
+                        ) + 160f
+
+                    assertTrue(earlierRight < 0f)
+                }
+            }
+        }
+    }
+
+    @Test fun `preceding portrait travels into the gutter without jumping`() {
+        val track = XlRankTrack(160f, FloatArray(5))
+        val start = track.origin(0)
+        val end = track.origin(1)
+
+        val initial =
+            track.precedingPortraitLeftAtOrigin(0, start)
+        val middle =
+            track.precedingPortraitLeftAtOrigin(0, (start + end) / 2f)
+        val final =
+            track.precedingPortraitLeftAtOrigin(0, end)
+
+        assertTrue(initial >= track.precedingPortraitRight)
+        assertTrue(initial > middle)
+        assertTrue(middle > final)
+        assertEquals(track.precedingPortraitRight, final + 160f, 0.001f)
+    }
+
     @Test fun `featured slot does not shift when rank changes from one to two digits`() {
         val t=XlRankTrack(160f,floatArrayOf(24f,28f,30f,30f,30f,30f,30f,30f,30f,60f))
         assertEquals(52f,t.featuredLeft,0f)

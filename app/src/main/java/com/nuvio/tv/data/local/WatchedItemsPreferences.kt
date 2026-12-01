@@ -31,9 +31,17 @@ class WatchedItemsPreferences @Inject constructor(
 
     internal val allItems: Flow<List<WatchedItem>> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { preferences ->
-            val raw = preferences[watchedItemsKey] ?: emptySet()
-            raw.mapNotNull { json ->
-                runCatching { gson.fromJson(json, WatchedItem::class.java) }.getOrNull()
+            // Deserializing watched history must not block
+            // navigation, composition or animation frames.
+            kotlinx.coroutines.withContext(
+                kotlinx.coroutines.Dispatchers.Default
+            ) {
+                val raw = preferences[watchedItemsKey] ?: emptySet()
+                raw.mapNotNull { json ->
+                    runCatching {
+                        gson.fromJson(json, WatchedItem::class.java)
+                    }.getOrNull()
+                }
             }
         }
     }

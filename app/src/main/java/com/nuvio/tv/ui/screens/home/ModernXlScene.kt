@@ -229,6 +229,7 @@ internal data class XlSceneTransition(
 
 @Stable
 internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCarouselRow> = emptyList()) {
+    var restoringSavedViewport by mutableStateOf(false)
     val artwork = XlArtworkPresentation()
     var selection by mutableStateOf(initial)
         private set
@@ -749,6 +750,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     fun noteVerticalPress(sign: Int, eventTime: Long, repeated: Boolean, ordinaryOnly: Boolean = false,
         forceCompact: Boolean = false, retraceEntry: Boolean = false,
         preserveHeldBoundary: Boolean = false) {
+        restoringSavedViewport = false
         // Cancel the pending separation decision before a direct reversal.
         // A scheduled Down exit must never retarget focus after the Up.
         if (sign < 0 && retraceEntry && transition?.downwardExit == true)
@@ -1078,7 +1080,12 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                 row.isXl && previous != null -> {
                     val compactPrefix = predecessorFocused &&
                         (previous.key == "continue_watching" || !previous.landscapePosters)
-                    if (compactPrefix) 0.dp else xlPrefixClearance(row.key, previous.key)
+                    when {
+                        predecessorFocused && previous.isXl ->
+                            xlFollowingXlPeekGap(previous.key, row.key, previous.showXlSummary)
+                        compactPrefix -> 0.dp
+                        else -> xlPrefixClearance(row.key, previous.key)
+                    }
                 }
                 previous?.isXl == true && index <= selected.rowIndex ->
                     followingHeadroom(previous.key, row.key, density, clearXl = true)
@@ -1237,6 +1244,56 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     fun xlPrefixClearance(rowKey: String, previousKey: String?): Dp =
         (xlTop(rowKey) - 24.dp + 1.dp + (previousKey?.let { summaryTrailingGapReductions[it] } ?: 0.dp)).coerceAtLeast(0.dp)
 
+    // Preserve ordinary inter-row clearance and keep the next XL
+    // poster below the viewport while its heading peeks through.
+    // The ordinary portrait row supplies the reference.
+    // Compare the actual padded header bottoms; both row types
+    // use the same title padding and typography.
+    var portraitPeekReferenceTopPx by mutableStateOf<Float?>(null)
+    var portraitPeekReferenceHeaderPx by mutableStateOf<Int?>(null)
+
+    fun portraitPeekTargetTopPx(rowKey: String?): Int? {
+        val top = portraitPeekReferenceTopPx ?: return null
+        val referenceHeader = portraitPeekReferenceHeaderPx
+        val targetHeader = rowKey?.let { headerHeights[it]?.roundToInt() }
+            ?: referenceHeader
+        return (top + (referenceHeader ?: targetHeader ?: 0) -
+            (targetHeader ?: 0)).roundToInt()
+    }
+
+    fun xlFollowingPeekGap(
+        previousKey: String, rowKey: String, followerIsXl: Boolean
+    ): Dp {
+        val measuredHeight = rowHeights[previousKey] ?: estimatedXlHeight
+        val liftPx = if (followerIsXl)
+            (xlContentLift.value * density).roundToInt() else 0
+        val naturalTopPx =
+            (xlTop(previousKey).value * density).roundToInt() +
+            (measuredHeight.value * density).roundToInt() +
+            (24f * density).roundToInt() - liftPx
+
+        val targetTop = portraitPeekTargetTopPx(rowKey)
+            ?: if (followerIsXl)
+                (screenHeight.value * density).roundToInt() + 1 - headerPx(rowKey)
+            else return 0.dp
+
+        return ((targetTop - naturalTopPx).coerceAtLeast(0) / density).dp
+    }
+
+    fun xlFollowingXlPeekGap(
+        previousKey: String,
+        rowKey: String,
+        previousHasSummary: Boolean
+    ): Dp =
+        if (previousHasSummary)
+            xlFollowingSummaryXlPeekGap(previousKey, rowKey)
+        else 0.dp
+
+    private fun xlFollowingSummaryXlPeekGap(
+        previousKey: String, rowKey: String
+    ): Dp =
+        xlFollowingPeekGap(previousKey, rowKey, true)
+
     fun ordinaryPosterInset(rowKey: String, rowIndex: Int, density: Float = this.density): Float =
         if (rowIndex == 0) minOf(headerHeights[rowKey] ?: 40f * density, 40f * density) else 40f * density
 
@@ -1264,6 +1321,31 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
      * gap at rest and switch ONCE at focus boundaries. Neither layout changes
      * its measured prefix on individual spring frames.
      */
+    fun xlContentLiftForRowPx(
+        rowIndex: Int,
+        rows: List<HeroCarouselRow>,
+        liftPx: Float = xlContentLift.value * density
+    ): Float {
+        val row = rows.getOrNull(rowIndex) ?: return liftPx
+        val previous = rows.getOrNull(rowIndex - 1) ?: return liftPx
+
+        if (!row.isXl || previous.isXl ||
+            previous.landscapePosters ||
+            previous.key == "continue_watching"
+        ) return liftPx
+
+        val compression = if (continuousGapsCollapsed) {
+            if (selection?.rowKey == previous.key)
+                continuousLandingProgress else 0f
+        } else {
+            landscapePreXlCompression[row.key]
+                ?: if (selection?.rowKey == previous.key &&
+                    transition == null) 1f else 0f
+        }
+
+        return liftPx * (1f - compression.coerceIn(0f, 1f))
+    }
+
     fun landscapePreXlDrawOffsetPx(rowIndex: Int, rows: List<HeroCarouselRow>): Float {
         if (continuousGapsCollapsed) return 0f
         var offset = 0f
@@ -1278,10 +1360,14 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                     ?: if (selection?.rowKey == preceding.key && transition == null) 1f else 0f
                 if (progress != 0f) {
                     // Same physical spacer used by XlSceneRowHeadroom.
+                    val restingGap = if (preceding.isXl)
+                        xlFollowingXlPeekGap(preceding.key, xl.key, preceding.showXlSummary) else 0.dp
                     val prefix = headroomValues[xl.key] ?: if (
-                        !preceding.landscapePosters && selection?.rowKey == preceding.key
-                    ) 0.dp else xlPrefixClearance(xl.key, preceding.key)
-                    offset -= (prefix.value * density).roundToInt() * progress
+                        (preceding.isXl || !preceding.landscapePosters) &&
+                            selection?.rowKey == preceding.key
+                    ) restingGap else xlPrefixClearance(xl.key, preceding.key)
+                    offset -= ((prefix.value - restingGap.value) * density)
+                        .roundToInt() * progress
                 }
             }
         }
@@ -1291,6 +1377,21 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     private fun landscapePrefixMotion(
         previous: XlSceneSelection, next: XlSceneSelection, rows: List<HeroCarouselRow>
     ): XlLandscapePrefixMotion? {
+        // For consecutive XL rows the lower row owns the
+        // reversible title-peek prefix in both directions.
+        if (previous.isXl && next.isXl &&
+            kotlin.math.abs(previous.rowIndex - next.rowIndex) == 1) {
+            val upper = if (previous.rowIndex < next.rowIndex) previous else next
+            val lower = if (previous.rowIndex > next.rowIndex) previous else next
+            val start = landscapePreXlCompression[lower.rowKey]
+                ?: if (previous.rowKey == upper.rowKey) 1f else 0f
+            return XlLandscapePrefixMotion(
+                lower.rowKey, start,
+                if (next.rowKey == upper.rowKey) 1f else 0f,
+                portraitPrefix = true,
+                restingGap = xlFollowingXlPeekGap(upper.rowKey, lower.rowKey, upper.summary)
+            )
+        }
         val xl = if (previous.isXl) previous else next.takeIf { it.isXl } ?: return null
         val before = rows.getOrNull(xl.rowIndex - 1) ?: return null
         if (before.key == "continue_watching") return null
@@ -1379,6 +1480,62 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             it.landscapePrefix?.xlKey == rowKey
     } == true || previewReturn?.rowKey == rowKey
 
+    private var fastReturnGapRestore = emptyMap<String, Dp?>()
+    private var fastReturnGapPredecessors = emptyMap<String, String>()
+
+    private fun collapseOffscreenFastReturnGaps(
+        layout: LazyListLayoutInfo,
+        rows: List<HeroCarouselRow>
+    ) {
+        // Never alter the first measured visible item or any
+        // item after it. Stable LazyColumn keys preserve the
+        // current viewport while earlier spacers collapse.
+        val firstVisible = layout.visibleItemsInfo
+            .minOfOrNull { it.index } ?: return
+
+        val candidates = rows.withIndex().filter { (index, row) ->
+            index > 0 && index < firstVisible &&
+                !row.isXl && rows[index - 1].isXl
+        }
+
+        fastReturnGapRestore = candidates.associate {
+            it.value.key to headroomValues[it.value.key]
+        }
+        fastReturnGapPredecessors = candidates.associate {
+            it.value.key to rows[it.index - 1].key
+        }
+
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            candidates.forEach {
+                headroomValues[it.value.key] = 0.dp
+                headroomMoving[it.value.key] = false
+            }
+        }
+    }
+
+    private fun finishOffscreenFastReturnGaps() {
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            fastReturnGapPredecessors.forEach { (key, predecessor) ->
+                expandedXlRows.remove(predecessor)
+                heldHeadroomGoals.remove(key)
+                headroomValues[key] = 0.dp
+            }
+        }
+        fastReturnGapRestore = emptyMap()
+        fastReturnGapPredecessors = emptyMap()
+    }
+
+    private fun restoreCancelledFastReturnGaps() {
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            fastReturnGapRestore.forEach { (key, gap) ->
+                if (gap == null) headroomValues.remove(key)
+                else headroomValues[key] = gap
+            }
+        }
+        fastReturnGapRestore = emptyMap()
+        fastReturnGapPredecessors = emptyMap()
+    }
+
     fun beginFastReturn(target: XlSceneSelection, layout: LazyListLayoutInfo, rows: List<HeroCarouselRow> = emptyList()) {
         releaseOrdinaryVerticalHero()
         pendingFastReturnXlBackdropKey = null
@@ -1399,6 +1556,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         fastReturn = XlFastReturn(target, paintedMetadata?.takeIf { paintedAlpha > 0f },
             XlScrollAnchor.fromLayout(layout), paintedTranslation, paintedAlpha, paintedEpoch, paintedClipTop)
         prepareFastReturnGaps(target, rows, layout)
+        collapseOffscreenFastReturnGaps(layout, rows)
     }
 
     private fun prepareFastReturnGaps(target: XlSceneSelection, rows: List<HeroCarouselRow>, layout: LazyListLayoutInfo? = null) {
@@ -1414,6 +1572,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
 
     fun finishFastReturn(target: XlSceneSelection, rows: List<HeroCarouselRow> = emptyList()) {
         prepareFastReturnGaps(target, rows)
+        finishOffscreenFastReturnGaps()
         fastReturn = null
         transition = null
         selection = target
@@ -1432,6 +1591,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         // The Double-Up finally block runs after finishFastReturn, often
         // before the next composition. Do not discard the completed arrival.
         if (fastReturn != null) {
+            restoreCancelledFastReturnGaps()
             pendingFastReturnXlBackdropKey = null
             navigationFrozenBackdrop = null
         }
@@ -1763,7 +1923,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                     val reverseFixedFollower = move.interruptedFollowerPaintPx != null &&
                         secondary?.rowKey == previous.rowKey
                     val fixedPortraitPrefixOnEntry =
-                        next.isXl && landscapePrefix?.portraitPrefix == true
+                        next.isXl && landscapePrefix?.portraitPrefix == true &&
+                            landscapePrefix.xlKey == next.rowKey
                     val followerIndex = if (move.downwardExit) next.rowIndex
                         else if (reverseFixedFollower) previous.rowIndex else -1
                     val itemAnchor = if (move.downwardExit) XlScrollItemAnchor(
@@ -1988,6 +2149,10 @@ internal fun XlSceneRowHeadroom(
         // A focused PORTRAIT row needs to expose XL's next heading at the
         // bottom of the viewport. Measure the compact resting prefix (0dp),
         // but preserve the full 31dp clearance while XL owns the spring.
+        currentXl && previous?.isXl == true &&
+            scene.selection?.rowKey == previous.key &&
+            scene.verticalMotion?.landscapePrefix?.xlKey != rowKey ->
+                scene.xlFollowingXlPeekGap(previous.key, rowKey, previous.showXlSummary)
         currentXl && previous != null && !previous.landscapePosters &&
             scene.selection?.rowKey == previous.key &&
             scene.verticalMotion?.landscapePrefix?.xlKey != rowKey -> 0.dp
@@ -2201,14 +2366,36 @@ internal fun rememberXlBackdropPresentation(
         XlNavigationTrace.event("BACKDROP") { "selected=${selected?.rowKey}/${selected?.itemKey} resolved=${resolvedHero?.title} presented=${state.preview?.title} token=${state.token} owned=${state.owned} blurred=${state.blurred} entering=${state.directEntry} exiting=${state.directExit} reveal=${state.continuousReveal} dim=${state.dim.value} gradient=${state.gradientAlpha.value} ready=${state.ready()} finished=${state.transitionFinished()} fade=${state.imageFadeMillis}" }
     }
     val frozen = enabled && scene.backdropPresentationFrozen
+
+    val horizontalHeld =
+        enabled &&
+            !carouselFocused &&
+            selected?.isXl == true &&
+            scene.artwork.heldHorizontalRowKey == selected.rowKey
+
     // The top XL row and its platform icons share exactly one backdrop
     // identity. Focus transferring to those icons is NOT a new image commit.
-    val selectionKey = if (frozen) null else selected?.let { it.rowKey to it.itemKey }
-    val artworkKey = if (frozen) null else selected?.preview?.let { firstNonBlank(it.backdrop, it.imageUrl) }
+    val selectionKey =
+        if (frozen || horizontalHeld) null
+        else selected?.let { it.rowKey to it.itemKey }
+
+    val artworkKey =
+        if (frozen || horizontalHeld) null
+        else selected?.preview?.let {
+            firstNonBlank(it.backdrop, it.imageUrl)
+        }
     val latestCarouselFocused by rememberUpdatedState(carouselFocused)
     val latestVerticalScrollIdle by rememberUpdatedState(verticalScrollIdle)
     LaunchedEffect(scene, selectionKey, artworkKey, if (frozen) null else darkTarget,
-        if (frozen || darkTarget) null else carouselFocused, enabled, frozen) {
+        if (frozen || darkTarget) null else carouselFocused,
+        enabled, frozen, horizontalHeld
+    ) {
+        if (horizontalHeld && !frozen) {
+            // The existing background composite stays visible.
+            // Key release starts one final prepared transition.
+            return@LaunchedEffect
+        }
+
         if (frozen) {
             if (!state.owned) state.preview = scene.navigationFrozenBackdrop ?: state.preview ?: latestResolved
             state.owned = true

@@ -35,6 +35,10 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRestorer
@@ -155,19 +159,72 @@ internal fun ModernXlRowSection(
     val selectedItem = row.items[selected]
     val imageLoader = remember(context) { coil.Coil.imageLoader(context) }
     var presentedKey by remember(row.key) { mutableStateOf(selectedItem.key) }
+    var metadataKey by remember(row.key) {
+        mutableStateOf(selectedItem.key)
+    }
+    var horizontalHeld by remember(row.key) {
+        mutableStateOf(false)
+    }
+
+    fun setHorizontalHeld(held: Boolean) {
+        if (horizontalHeld == held) return
+
+        horizontalHeld = held
+
+        if (held) {
+            artworkPresentation?.heldHorizontalRowKey = row.key
+            presentedKey = selectedItem.key
+        } else if (
+            artworkPresentation?.heldHorizontalRowKey == row.key
+        ) {
+            artworkPresentation.heldHorizontalRowKey = null
+        }
+    }
     val latestSelectedKey by rememberUpdatedState(selectedItem.key)
     val latestNavigationFrozen by rememberUpdatedState(navigationFrozen)
-    val presentedIndex = if (artworkPresentation == null || navigationFrozen) selected else
+    val presentedIndex =
+        if (artworkPresentation == null ||
+            navigationFrozen ||
+            horizontalHeld
+        ) selected else
         row.items.indexOfFirst { it.key == presentedKey }.takeIf { it >= 0 } ?: selected
     val presentedItem = row.items[presentedIndex]
+
+    val metadataItem =
+        if (!horizontalHeld &&
+            (artworkPresentation == null || navigationFrozen)
+        ) selectedItem else
+            row.items.firstOrNull { it.key == metadataKey }
+                ?: presentedItem
     DisposableEffect(artworkPresentation, row.key) {
         artworkPresentation?.renderers?.set(row.key, true)
-        onDispose { artworkPresentation?.renderers?.remove(row.key) }
+        onDispose {
+            artworkPresentation?.renderers?.remove(row.key)
+            if (artworkPresentation?.heldHorizontalRowKey == row.key) {
+                artworkPresentation.heldHorizontalRowKey = null
+            }
+        }
     }
-    LaunchedEffect(rowHasFocus, jumping, selectedItem, artworkPresentation, geometry, density, navigationFrozen) {
+    LaunchedEffect(
+        rowHasFocus, jumping, selectedItem,
+        artworkPresentation, geometry, density,
+        navigationFrozen, horizontalHeld
+    ) {
+        if (horizontalHeld) {
+            // Keep artwork moving without admitting a new background
+            // or metadata identity for every repeated key-down.
+            presentedKey = selectedItem.key
+            return@LaunchedEffect
+        }
+
+        if (artworkPresentation == null) {
+            metadataKey = selectedItem.key
+        }
+
         if (navigationFrozen) {
             // Scroll artwork independently of the backdrop readiness gate.
             presentedKey = selectedItem.key
+            metadataKey = selectedItem.key
             return@LaunchedEffect
         }
         if (!rowHasFocus || jumping || artworkPresentation == null) return@LaunchedEffect
@@ -180,8 +237,13 @@ internal fun ModernXlRowSection(
         prepareXlArtworkPair(imageLoader, requests)
         // Both cache entries are ready (or have failed). One composition commit
         // swaps the permanent card's artwork and releases the background fade.
-        if (!rowHasFocus || jumping || latestNavigationFrozen || latestSelectedKey != selectedItem.key) return@LaunchedEffect
+        if (!rowHasFocus || jumping || horizontalHeld ||
+            latestNavigationFrozen ||
+            latestSelectedKey != selectedItem.key
+        ) return@LaunchedEffect
+
         presentedKey = selectedItem.key
+        metadataKey = selectedItem.key
         artworkPresentation.frame = XlArtworkFrame(row.key, selectedItem.key, blurUrl)
     }
     val nextLandscape = remember(row.items, selected, geometry, density) {
@@ -190,8 +252,13 @@ internal fun ModernXlRowSection(
             with(density) { geometry.cardHeight.dp.roundToPx() })
     }
     val nextBlurUrl = row.items.getOrNull(selected + 1)?.xlLandscapeImageUrl()
-    LaunchedEffect(rowHasFocus, jumping, nextLandscape, nextBlurUrl, navigationFrozen) {
-        if (navigationFrozen || !rowHasFocus || jumping || nextLandscape == null) return@LaunchedEffect
+    LaunchedEffect(
+        rowHasFocus, jumping, nextLandscape,
+        nextBlurUrl, navigationFrozen, horizontalHeld
+    ) {
+        if (horizontalHeld || navigationFrozen ||
+            !rowHasFocus || jumping || nextLandscape == null
+        ) return@LaunchedEffect
         // Conflate held D-pad presses; decode only one likely destination, on
         // Coil's background path. A changed selection/focus cancels this work.
         delay(80)
@@ -226,16 +293,42 @@ internal fun ModernXlRowSection(
     }
     LaunchedEffect(row.key) {
         snapshotFlow { Triple(pendingRowFocus.nonce, pendingRowFocus.key, pendingRowFocus.index) }
-            .collectLatest { (_, rowKey, index) ->
+            .collectLatest { (nonce, rowKey, index) ->
                 if (rowKey != row.key || currentRow.items.isEmpty()) return@collectLatest
                 jumpJob[0]?.cancel()
                 val target = (index ?: 0).coerceIn(0, currentRow.items.lastIndex)
-                selectedKey = currentRow.items[target].key
+                val targetKey = currentRow.items[target].key
+                selectedKey = targetKey
+
+                if (pendingRowFocus.verifiedCatalogRestorePending) {
+                    return@collectLatest
+                }
+
+                fun requestStillCurrent(): Boolean =
+                    pendingRowFocus.nonce == nonce &&
+                        pendingRowFocus.key == rowKey &&
+                        pendingRowFocus.index == index &&
+                        selectedKey == targetKey
+
                 repeat(20) {
                     withFrameNanos { }
-                    val item = currentRow.items.getOrNull(target) ?: return@collectLatest
-                    if (runCatching { uiCaches.requesterFor(row.key, item.key).requestFocus() }.getOrDefault(false)) {
-                        onPendingRowFocusCleared()
+
+                    if (!requestStillCurrent()) return@collectLatest
+
+                    val item = currentRow.items.getOrNull(target)
+                        ?: return@collectLatest
+
+                    if (item.key != targetKey) return@collectLatest
+
+                    if (runCatching {
+                            uiCaches.requesterFor(
+                                row.key, targetKey
+                            ).requestFocus()
+                        }.getOrDefault(false)
+                    ) {
+                        if (requestStillCurrent()) {
+                            onPendingRowFocusCleared()
+                        }
                         return@collectLatest
                     }
                 }
@@ -331,8 +424,8 @@ internal fun ModernXlRowSection(
                     modernCatalogCardHeight = geometry.cardHeight.dp,
                     landscapeTrailerExpandedHeight = geometry.cardHeight.dp,
                     focusedPosterBackdropTrailerMuted = muted,
-                    effectiveExpandEnabled = featured && autoplayEnabled && !navigationFrozen && !jumping && presentedIndex == selected,
-                    effectiveAutoplayEnabled = featured && autoplayEnabled && !navigationFrozen && !jumping && presentedIndex == selected,
+                    effectiveExpandEnabled = featured && autoplayEnabled && !navigationFrozen && !jumping && !horizontalHeld && presentedIndex == selected,
+                    effectiveAutoplayEnabled = featured && autoplayEnabled && !navigationFrozen && !jumping && !horizontalHeld && presentedIndex == selected,
                     expandLandscapePostersEnabled = false,
                     trailerPlaybackTarget = FocusedPosterTrailerPlaybackTarget.EXPANDED_CARD,
                     expandedCatalogFocusKey = expandedFocusKey,
@@ -358,6 +451,7 @@ internal fun ModernXlRowSection(
                     onBackdropInteraction = onBackdropInteraction,
                     onExpandedCatalogFocusKeyChange = onExpandedCatalogFocusKeyChange,
                     fixedXlGeometry = true,
+                    brandingItemKey = artworkItem.key,
                     onUpPressed = if (featured) onUpPressed else null
                 )
             }
@@ -380,7 +474,12 @@ internal fun ModernXlRowSection(
                 onRowMeasured(height, height + if (row.showXlSummary) 0.dp else summaryExtra)
             }
             .focusRestorer { uiCaches.requesterFor(row.key, row.items[selected].key) }
-            .onFocusChanged { rowHasFocus = it.hasFocus }
+            .onFocusChanged {
+                rowHasFocus = it.hasFocus
+                if (!it.hasFocus && horizontalHeld) {
+                    setHorizontalHeld(false)
+                }
+            }
             .focusGroup()
             .onPreviewKeyEvent { event ->
                 val native = event.nativeKeyEvent
@@ -388,6 +487,7 @@ internal fun ModernXlRowSection(
                 val right = native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_RIGHT
                 if (!left && !right) {
                     if (native.action == AndroidKeyEvent.ACTION_DOWN) {
+                        setHorizontalHeld(false)
                         leftShortcut.reset()
                         if ((jumping || presentedIndex != selected) && (native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
                                 native.keyCode == AndroidKeyEvent.KEYCODE_ENTER || native.keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER)) {
@@ -396,6 +496,7 @@ internal fun ModernXlRowSection(
                             val shown = if (jumping) jumpFirstPortrait.coerceIn(0, currentRow.items.lastIndex) else presentedIndex
                             selectedKey = currentRow.items[shown].key
                             presentedKey = currentRow.items[shown].key
+                            metadataKey = currentRow.items[shown].key
                             jumpJob[0]?.cancel()
                         }
                         if (native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP || native.keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN)
@@ -406,6 +507,7 @@ internal fun ModernXlRowSection(
                 if (right && native.action == AndroidKeyEvent.ACTION_DOWN) leftShortcut.reset()
                 if (native.action == AndroidKeyEvent.ACTION_UP) {
                     if (left) leftShortcut.onUp(native.eventTime)
+                    setHorizontalHeld(false)
                     return@onPreviewKeyEvent true
                 }
                 if (native.action != AndroidKeyEvent.ACTION_DOWN) return@onPreviewKeyEvent true
@@ -414,6 +516,15 @@ internal fun ModernXlRowSection(
                     return@onPreviewKeyEvent true
                 }
                 val now = native.eventTime
+
+                // Rapid individual taps always have repeatCount == 0.
+                // Only an actual held D-pad key freezes presentation.
+                if (native.repeatCount > 0) {
+                    setHorizontalHeld(true)
+                } else {
+                    setHorizontalHeld(false)
+                }
+
                 if (left && native.repeatCount > 0) leftShortcut.reset()
                 if (!repeatGate.accept(native.repeatCount, now, fastNavigation)) return@onPreviewKeyEvent true
                 val doubleLeft = left && leftShortcut.onDown(selected, native.repeatCount, doubleLeftRowShortcutEnabled, now)
@@ -432,6 +543,7 @@ internal fun ModernXlRowSection(
                                 // Rank, artwork and logical selection finish as
                                 // one title, even if the final blur is still cold.
                                 presentedKey = currentRow.items.first().key
+                                metadataKey = currentRow.items.first().key
                                 selectedKey = currentRow.items.first().key
                             } finally {
                                 jumping = false
@@ -442,6 +554,13 @@ internal fun ModernXlRowSection(
                     left -> selectedKey = row.items[selected - 1].key
                     right && selected < row.items.lastIndex -> selectedKey = row.items[selected + 1].key
                 }
+
+                // Retain the final held artwork on release, even while
+                // its matching background is being prepared.
+                if (horizontalHeld) {
+                    presentedKey = selectedKey
+                }
+
                 true
             }
     ) {
@@ -454,45 +573,152 @@ internal fun ModernXlRowSection(
         )
         Box(
             modifier = Modifier.fillMaxWidth().height(geometry.cardHeight.dp)
-                .drawWithContent {
-                    val rankDrop = if (numbered) xlRankBaselineDrop(rankTrack.fontSize).dp.toPx() else 0f
-                    clipRect(left = 0f, top = -3.dp.toPx(), bottom = size.height + rankDrop + 3.dp.toPx()) {
-                        this@drawWithContent.drawContent()
-                    }
-                }
         ) {
-            if (numbered) {
-                Box(Modifier.fillMaxWidth().height(geometry.cardHeight.dp).zIndex(-1f)
-                    .testTag("xl-ranks-${row.key}")) {
-                    val featuredRank = if (jumping) jumpFirstPortrait.coerceIn(0, row.items.lastIndex) else presentedIndex
-                    Box(Modifier.absoluteOffset(x = rankTrack.featuredLeft.dp)
-                        .testTag("xl-featured-rank-${row.key}-$featuredRank")) {
-                        NumberedCatalogCardWrapper(featuredRank + 1, geometry.featuredWidth.dp, geometry.cardHeight.dp,
-                            preMeasuredTextWidth = rankTrack.textWidths[featuredRank].dp, numberStyle = row.numberStyle,
-                            useThemeColorForNumbers = useThemeColorForNumbers, compactXl = true,
-                            compactXlFontSize = rankTrack.fontSize) {
-                            Spacer(Modifier.width(geometry.featuredWidth.dp).height(geometry.cardHeight.dp))
+            // Clip the moving portrait and rank strip independently.
+            // The featured card's focus glow must remain outside this clip.
+            Box(
+                modifier = Modifier.matchParentSize()
+                    .drawWithContent {
+                        val rankDrop = if (numbered) xlRankBaselineDrop(rankTrack.fontSize).dp.toPx() else 0f
+                        clipRect(left = 0f, top = -3.dp.toPx(), bottom = size.height + rankDrop + 3.dp.toPx()) {
+                            this@drawWithContent.drawContent()
                         }
                     }
-                    val firstRank = (runwayFirst - 1).coerceAtLeast(0)
-                    val lastRank = minOf(row.items.lastIndex, runwayFirst + geometry.visiblePortraitCount + 1)
-                    for (index in firstRank..lastRank) key(row.items[index].key) {
-                        XlPortraitRank(index, row.key, rankTrack, runwayOrigin, geometry, row.numberStyle, useThemeColorForNumbers)
+            ) {
+                // Previous portraits share the right runway's motion clock.
+                // Restrict drawing to the existing left gutter, and keep the
+                // featured card, rank and metadata anchors unchanged.
+                val precedingFeaturedIndex =
+                    if (jumping)
+                        jumpFirstPortrait.coerceIn(0, row.items.lastIndex)
+                    else presentedIndex
+
+                val precedingRight =
+                    rankTrack.precedingPortraitRightForRank(
+                        precedingFeaturedIndex
+                    )
+
+                val precedingRankClearance =
+                    rankTrack.precedingPortraitRight - precedingRight
+
+                if (runwayFirst > 0 && precedingRight > 0f) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(geometry.cardHeight.dp)
+                            .zIndex(-2f)
+                            .drawWithContent {
+                                clipRect(
+                                    right = precedingRight.dp.toPx()
+                                        .coerceAtMost(size.width)
+                                ) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            }
+                    ) {
+                        val firstPrevious =
+                            (runwayFirst - 2).coerceAtLeast(0)
+
+                        for (index in firstPrevious until runwayFirst) {
+                            val previous = row.items[index]
+
+                            key(previous.key) {
+                                val url = firstNonBlank(
+                                    previous.heroPreview.poster,
+                                    previous.imageUrl
+                                )
+
+                                val request = remember(
+                                    context, url, geometry, density
+                                ) {
+                                    url?.let {
+                                        homePosterImageRequest(
+                                            context = context,
+                                            imageUrl = it,
+                                            widthPx = with(density) {
+                                                geometry.portraitWidth.dp.roundToPx()
+                                            },
+                                            heightPx = with(density) {
+                                                geometry.cardHeight.dp.roundToPx()
+                                            }
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    Modifier
+                                        .absoluteOffset {
+                                            val x = rankTrack
+                                                .precedingPortraitLeftAtOrigin(
+                                                    index,
+                                                    runwayOrigin.value
+                                                ) - precedingRankClearance
+
+                                            IntOffset(
+                                                with(density) {
+                                                    x.dp.roundToPx()
+                                                },
+                                                0
+                                            )
+                                        }
+                                        .width(geometry.portraitWidth.dp)
+                                        .height(geometry.cardHeight.dp)
+                                        .testTag(
+                                            "xl-preceding-${row.key}-$index"
+                                        )
+                                ) {
+                                    if (request != null) {
+                                        AsyncImage(
+                                            model = request,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            alpha = 0.55f,
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .clip(
+                                                    RoundedCornerShape(cornerRadius)
+                                                )
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }
-            // Keep the incoming featured title's portrait in the moving runway
-            // until it actually passes behind XL. Its number stays attached and
-            // never loses the image that normally covers the overlap strip.
-            val firstPortrait = if (jumping) jumpFirstPortrait else firstSlidingPortrait
-            val lastPortrait = minOf(row.items.lastIndex, firstPortrait + geometry.visiblePortraitCount)
-            for (index in firstPortrait..lastPortrait) {
-                key(row.items[index].key) {
-                    Box(Modifier.absoluteOffset {
-                        val x = rankTrack.portraitLeftAtOrigin(index, runwayOrigin.value, geometry.featuredWidth)
-                        IntOffset(with(density) { x.dp.roundToPx() }, 0)
-                    }.width(geometry.portraitWidth.dp).testTag("xl-portrait-${row.key}-$index")) {
-                        renderCard(index, false)
+
+                if (numbered) {
+                    Box(Modifier.fillMaxWidth().height(geometry.cardHeight.dp).zIndex(-1f)
+                        .testTag("xl-ranks-${row.key}")) {
+                        val featuredRank = if (jumping) jumpFirstPortrait.coerceIn(0, row.items.lastIndex) else presentedIndex
+                        Box(Modifier.absoluteOffset(x = rankTrack.featuredLeft.dp)
+                            .testTag("xl-featured-rank-${row.key}-$featuredRank")) {
+                            NumberedCatalogCardWrapper(featuredRank + 1, geometry.featuredWidth.dp, geometry.cardHeight.dp,
+                                preMeasuredTextWidth = rankTrack.textWidths[featuredRank].dp, numberStyle = row.numberStyle,
+                                useThemeColorForNumbers = useThemeColorForNumbers, compactXl = true,
+                                compactXlFontSize = rankTrack.fontSize) {
+                                Spacer(Modifier.width(geometry.featuredWidth.dp).height(geometry.cardHeight.dp))
+                            }
+                        }
+                        val firstRank = (runwayFirst - 1).coerceAtLeast(0)
+                        val lastRank = minOf(row.items.lastIndex, runwayFirst + geometry.visiblePortraitCount + 1)
+                        for (index in firstRank..lastRank) key(row.items[index].key) {
+                            XlPortraitRank(index, row.key, rankTrack, runwayOrigin, geometry, row.numberStyle, useThemeColorForNumbers)
+                        }
+                    }
+                }
+                // Keep the incoming featured title's portrait in the moving runway
+                // until it actually passes behind XL. Its number stays attached and
+                // never loses the image that normally covers the overlap strip.
+                val firstPortrait = if (jumping) jumpFirstPortrait else firstSlidingPortrait
+                val lastPortrait = minOf(row.items.lastIndex, firstPortrait + geometry.visiblePortraitCount)
+                for (index in firstPortrait..lastPortrait) {
+                    key(row.items[index].key) {
+                        Box(Modifier.absoluteOffset {
+                            val x = rankTrack.portraitLeftAtOrigin(index, runwayOrigin.value, geometry.featuredWidth)
+                            IntOffset(with(density) { x.dp.roundToPx() }, 0)
+                        }.width(geometry.portraitWidth.dp).testTag("xl-portrait-${row.key}-$index")) {
+                            renderCard(index, false)
+                        }
                     }
                 }
             }
@@ -507,7 +733,7 @@ internal fun ModernXlRowSection(
         Box(Modifier.width(configuration.screenWidthDp.dp).padding(horizontal = rankTrack.featuredLeft.dp)
             .padding(top = 12.dp)) {
             HeroTitleContent(
-                preview = presentedItem.heroPreview,
+                preview = metadataItem.heroPreview,
                 portraitMode = portraitMetadata,
                 heroMetadataLarge = heroMetadataLarge,
                 showTitleLogo = false,
@@ -522,7 +748,7 @@ internal fun ModernXlRowSection(
             // matchParentSize excludes the badge from row height measurement.
             Box(Modifier.matchParentSize(), contentAlignment = Alignment.TopEnd) {
                 ModernXlComingSoonBadge(
-                    text = presentedItem.heroPreview.comingSoonText?.takeIf { it.isNotBlank() },
+                    text = metadataItem.heroPreview.comingSoonText?.takeIf { it.isNotBlank() },
                     visible = xlReleaseBadgeVisible(rowHasFocus, menuOwnsFocus, menuOwnsFocus && menuBadgeOwner()),
                     modifier = Modifier.offset(y = (primaryMetadataHeight - COMING_SOON_PILL_HEIGHT) / 2f)
                         .testTag("xl-release-badge-${row.key}")

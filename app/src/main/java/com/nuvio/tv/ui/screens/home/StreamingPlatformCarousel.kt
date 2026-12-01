@@ -91,7 +91,8 @@ fun StreamingPlatformCarousel(
     focusRequester: FocusRequester,
     fullWidthMode: Boolean = false,
     dimOnRowExit: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRequestRowsFocus: (() -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val activePlatforms = remember(visiblePlatformIds) {
@@ -383,8 +384,16 @@ fun StreamingPlatformCarousel(
                             true
                         }
                         Key.DirectionDown -> {
-                            onCarouselFocusChanged(false)
-                            try { contentFocusRequester.requestFocus() } catch (e: Exception) {}
+                            if (event.nativeKeyEvent.repeatCount == 0) {
+                                if (onRequestRowsFocus != null) {
+                                    onRequestRowsFocus()
+                                } else {
+                                    onCarouselFocusChanged(false)
+                                    try {
+                                        contentFocusRequester.requestFocus()
+                                    } catch (_: Exception) { }
+                                }
+                            }
                             true
                         }
                         Key.Back -> {

@@ -91,7 +91,8 @@ internal data class XlScrollItemAnchor(val index: Int, val scrollOffset: Int)
 internal data class XlGapMotion(val rowKey: String, val from: Dp, val to: Dp)
 /** Draw-only, same-clock fraction for the prefix preceding an XL row. */
 internal data class XlLandscapePrefixMotion(val xlKey: String, val from: Float, val to: Float,
-    val portraitPrefix: Boolean = false)
+    val portraitPrefix: Boolean = false,
+    val restingGap: Dp = 0.dp)
 internal data class XlVerticalMotion(val id: Int, val rowKey: String,
     val fromGap: Dp, val toGap: Dp, val scrollPx: Float, val compact: Boolean = true,
     val secondaryGap: XlGapMotion? = null, val itemAnchor: XlScrollItemAnchor? = null,
@@ -186,6 +187,29 @@ internal fun AnimateXlVerticalMotion(scene: XlSceneState, list: LazyListState) {
                         val fromPx = (active.fromGap.value * scene.density).roundToInt()
                         val toPx = (active.toGap.value * scene.density).roundToInt()
                         val visiblePx = active.scrollPx - (toPx - fromPx)
+
+                        val tracksLandscapeEntry =
+                            active.landscapePrefix?.let {
+                                !it.portraitPrefix &&
+                                    it.xlKey == active.rowKey &&
+                                    it.to == 0f
+                            } == true
+
+                        fun measuredEntryRemaining(): Float? {
+                            if (!tracksLandscapeEntry) return null
+                            val selected = scene.selection
+                                ?.takeIf { it.rowKey == active.rowKey }
+                                ?: return null
+                            val info = list.layoutInfo
+                            val owner = info.visibleItemsInfo
+                                .firstOrNull { it.key == active.rowKey }
+                                ?: return null
+                            return (owner.offset +
+                                info.beforeContentPadding + toPx +
+                                scene.headerPx(active.rowKey) -
+                                scene.posterAnchorPx(selected)).toFloat()
+                        }
+
                         // Use the exact ordinary-row spring at the actual
                         // travel distance. Stretch only this scroll animation
                         // by 10%; metadata and preview clocks remain independent.
@@ -323,7 +347,9 @@ internal fun AnimateXlVerticalMotion(scene: XlSceneState, list: LazyListState) {
                                 val trace = android.os.Build.VERSION.SDK_INT >= 29 && android.os.Trace.isEnabled()
                                 if (trace) android.os.Trace.beginSection("NuvioXL scrollBy")
                                 try {
-                                    val requested = travel - previous
+                                    val requested = measuredEntryRemaining()
+                                        ?.minus(active.scrollPx - travel)
+                                        ?: (travel - previous)
                                     val consumed = scrollBy(requested)
                                     recordDelta(consumed, lastFrameTimeNanos)
                                     XlNavigationTrace.event("SPRING_STEP") { "id=${active.id} row=${active.rowKey} requested=$requested consumed=$consumed fraction=$fraction virtualGapPx=$gapPx" }
@@ -349,7 +375,26 @@ internal fun AnimateXlVerticalMotion(scene: XlSceneState, list: LazyListState) {
                             }
                         }
                         active.landscapePrefix?.let { scene.landscapePreXlCompression[it.xlKey] = it.to }
-                        scrollBy(active.scrollPx - previous)
+                        scrollBy(measuredEntryRemaining() ?: (active.scrollPx - previous))
+                        // A collapsing expanded landscape card may publish
+                        // its last size change after the final spring frame.
+                        // Settle any residual using the same scroll owner.
+                        if (tracksLandscapeEntry) {
+                            repeat(2) { withFrameNanos { } }
+                            val residual = measuredEntryRemaining()
+                            if (residual != null && abs(residual) > 1f) {
+                                var corrected = 0f
+                                AnimationState(0f).animateTo(
+                                    residual, animationSpec = animation
+                                ) {
+                                    if (scene.verticalMotion !== active)
+                                        throw CancellationException("XL focus changed")
+                                    scrollBy(value - corrected)
+                                    corrected = value
+                                }
+                                scrollBy(measuredEntryRemaining() ?: 0f)
+                            }
+                        }
                         // After the final scroll delta, swap the fixed
                         // measurement for the compact resting gap (zero) and
                         // release its equal-and-opposite paint offset in ONE
@@ -373,7 +418,7 @@ internal fun AnimateXlVerticalMotion(scene: XlSceneState, list: LazyListState) {
                             it.portraitPrefix && it.to >= 1f
                         }?.let { gap ->
                             Snapshot.withMutableSnapshot {
-                                scene.headroomValues[gap.xlKey] = 0.dp
+                                scene.headroomValues[gap.xlKey] = gap.restingGap
                                 scene.landscapePreXlCompression[gap.xlKey] = 1f
                             }
                         }
