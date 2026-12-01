@@ -2843,7 +2843,8 @@ fun ModernHomeContent(
                 xlScene.commitOrdinaryHoldIfResolved(resolvedHero)
         }
         val xlBackdrop = rememberXlBackdropPresentation(xlScene, hasXlRows, resolvedHero, isCarouselFocused,
-            pageStartsWithXl = carouselRows.firstOrNull()?.isXl == true)
+            pageStartsWithXl = carouselRows.firstOrNull()?.isXl == true,
+            verticalScrollIdle = { !verticalRowListState.isScrollInProgress })
         val visualHero = if (hasXlRows && xlScene.ordinaryVerticalHold != null &&
             xlScene.selection?.isXl == false && xlScene.transition == null) xlScene.ordinaryVerticalHold
             else if (hasXlRows && xlScene.backdropPresentationFrozen) (if (xlBackdrop.owned) xlBackdrop.preview else xlScene.navigationFrozenBackdrop) ?: xlBackdrop.preview ?: resolvedHero
@@ -5627,7 +5628,6 @@ private fun EnhancedModernHomeRowsListBoundary(
                             targetRow.sceneSelection(savedItemIndex, targetRowIndex)?.let {
                                 currentXlScene.focus(it, layoutInfo, rows = currentCarouselRows,
                                     focusConfirmed = destinationAlreadyFocused)
-                                currentXlScene.armHeldLandingBackdrop(it)
                                 continuousScroll.retarget(it, currentXlScene.inheritedVerticalVelocity())
                             } ?: continuousScroll.stop()
                         }
