@@ -312,9 +312,6 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     val navigationPresentationFrozen: Boolean
         get() = deferredDownwardExit || continuousVerticalNavigation
     private var pendingContinuousBackdrop: Pair<String, String>? = null
-    // Only the final held-scroll XL destination can reveal before the
-    // geometry settles. Metadata and poster focus suppression remain intact.
-    private var earlyContinuousBackdrop by mutableStateOf<Pair<String, String>?>(null)
     private var doubleUpBackdropArmed by mutableStateOf(false)
     private var doubleUpBackdropEpoch = 0
 
@@ -337,24 +334,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     }
 
     val backdropPresentationFrozen: Boolean
-        get() = doubleUpBackdropArmed || fastReturn != null ||
-            (deferredDownwardExit && (verticalKeyHeld || transition?.downwardExit != true)) ||
-            (continuousVerticalNavigation && !(continuousHeldScroll && !verticalKeyHeld &&
-                earlyContinuousBackdrop != null &&
-                earlyContinuousBackdrop == selection?.let { it.rowKey to it.itemKey }))
-
-    fun armHeldLandingBackdrop(target: XlSceneSelection) {
-        if (!continuousVerticalNavigation || !continuousHeldScroll || verticalKeyHeld || !target.isXl ||
-            selection?.let { it.rowKey to it.itemKey } != (target.rowKey to target.itemKey)) return
-        val key = target.rowKey to target.itemKey
-        if (earlyContinuousBackdrop == key) return
-        pendingContinuousBackdrop = key
-        earlyContinuousBackdrop = key
-        XlNavigationTrace.event("BACKDROP_LANDING_ARM") { "row=${target.rowKey} item=${target.itemKey}" }
-    }
-
-    fun isEarlyContinuousBackdrop(target: XlSceneSelection): Boolean =
-        earlyContinuousBackdrop == (target.rowKey to target.itemKey)
+        get() = doubleUpBackdropArmed || fastReturn != null || navigationPresentationFrozen
 
     fun armDeferredDownwardExit(sourceKey: String) {
         XlNavigationTrace.event("ARM_EXIT") { "source=$sourceKey" }
@@ -822,10 +802,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         continuousInputEpoch++
         // A new input cancels an early reveal, even if compact geometry
         // was already active. It must not reappear for an obsolete target.
-        if (earlyContinuousBackdrop != null) {
-            earlyContinuousBackdrop = null
-            pendingContinuousBackdrop = null
-        }
+        pendingContinuousBackdrop = null
         if (continuousGapsCollapsed) {
             // Suppress obsolete metadata synchronously; the scroll driver
             // interpolates the existing row translations on its next frame.
@@ -1140,8 +1117,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             continuousHeldScroll = false
             verticalKeyHeld = false
             val key = selection?.let { it.rowKey to it.itemKey }
-            if (earlyContinuousBackdrop != key || key == null) pendingContinuousBackdrop = key
-            earlyContinuousBackdrop = null
+            pendingContinuousBackdrop = key
             if (!doubleUpBackdropArmed) navigationFrozenBackdrop = null
             exitMetadataAlpha = 1f
             verticalMetadataAlpha = 1f
@@ -2189,14 +2165,15 @@ internal class XlBackdropPresentation(initial: HeroPreview?, initiallyXl: Boolea
         readyBlurred == expectedBlurred
 }
 
-/** Either XL entry crossfades directly; an XL exit reveals its destination during the scroll. */
+/** Admit vertical destination artwork only once row movement has settled. */
 @Composable
 internal fun rememberXlBackdropPresentation(
     scene: XlSceneState,
     enabled: Boolean,
     resolvedHero: HeroPreview?,
     carouselFocused: Boolean,
-    pageStartsWithXl: Boolean = false
+    pageStartsWithXl: Boolean = false,
+    verticalScrollIdle: (() -> Boolean)? = null
 ): XlBackdropPresentation {
     val selected = scene.selection
     val darkTarget = enabled && if (carouselFocused) pageStartsWithXl else selected?.isXl == true
@@ -2213,6 +2190,7 @@ internal fun rememberXlBackdropPresentation(
     val selectionKey = if (frozen) null else selected?.let { it.rowKey to it.itemKey }
     val artworkKey = if (frozen) null else selected?.preview?.let { firstNonBlank(it.backdrop, it.imageUrl) }
     val latestCarouselFocused by rememberUpdatedState(carouselFocused)
+    val latestVerticalScrollIdle by rememberUpdatedState(verticalScrollIdle)
     LaunchedEffect(scene, selectionKey, artworkKey, if (frozen) null else darkTarget,
         if (frozen || darkTarget) null else carouselFocused, enabled, frozen) {
         if (frozen) {
@@ -2281,10 +2259,8 @@ internal fun rememberXlBackdropPresentation(
             // Hold the exact previous presentation until the final artwork is
             // ready. A newly focused XL is not a cold-start backdrop.
             state.owned = true
-            // During an early landing the row's artwork pipeline is still
-            // intentionally frozen. The backdrop renderer independently
-            // prepares and verifies the actual transformed bitmap.
-            if (dark && !latestCarouselFocused && !scene.isEarlyContinuousBackdrop(target)) withTimeoutOrNull(2_000L) {
+            // Geometry is settled; the renderer still verifies its bitmap.
+            if (dark && !latestCarouselFocused) withTimeoutOrNull(2_000L) {
                 snapshotFlow { scene.artwork.ready(target.rowKey, target.itemKey,
                     firstNonBlank(target.preview.backdrop, target.preview.imageUrl)) || latestCarouselFocused }.first { it }
             }
@@ -2321,14 +2297,21 @@ internal fun rememberXlBackdropPresentation(
             if (!dark && latestResolved == target.preview) state.owned = false
             return@LaunchedEffect
         }
-        // Keep row settlement as a completion gate, not an image-start
-        // gate. A prepared XL boundary can dissolve during travel; rapid
-        // navigation still freezes admission through its own input gate.
-        val xlBoundary = boundary?.let { it.from.isXl || it.to.isXl } == true
-        if (boundaryId != null && !xlBoundary && !carouselFocused && scene.verticalInputIntent) {
+        // Match ordinary vertical hero timing: release on physical scroll
+        // idle, including the XL-only separation/preview motion. Do not
+        // add the transition observer's extra 80ms debounce in production.
+        if (boundaryId != null && !carouselFocused) {
             if (!state.owned) state.preview = boundary?.outgoingBackdrop ?: state.preview ?: latestResolved
             state.owned = true
-            snapshotFlow { scene.transition?.let { it.id != boundaryId || it.rowsSettled } ?: true }.first { it }
+            repeat(2) { withFrameNanos { } }
+            snapshotFlow {
+                scene.transition?.let { move ->
+                    move.id != boundaryId || move.rowsSettled ||
+                        (latestVerticalScrollIdle?.invoke() == true &&
+                            scene.verticalMotion == null && scene.previewReturn == null &&
+                            scene.headroomMoving.values.none { it })
+                } ?: true
+            }.first { it }
             if (scene.selection?.rowKey != target.rowKey || scene.navigationPresentationFrozen) return@LaunchedEffect
         }
         if (exitingXl) {
