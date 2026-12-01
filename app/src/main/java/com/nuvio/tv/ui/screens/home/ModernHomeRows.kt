@@ -713,7 +713,8 @@ internal fun ModernRowSection(
     onXlRowMeasured: (Dp, Dp) -> Unit = { _, _ -> },
     onOrdinaryRowMeasured: ((Dp) -> Unit)? = null,
     posterFadeViewport: HomePosterFadeViewport? = null,
-    xlNavigationFrozen: Boolean = false
+    xlNavigationFrozen: Boolean = false,
+    xlMenuBadgeOwner: () -> Boolean = { false }
 ) {
     if (row.isXl && row.items.isNotEmpty()) {
         ModernXlRowSection(
@@ -748,6 +749,7 @@ internal fun ModernRowSection(
             doubleLeftRowShortcutEnabled = doubleLeftRowShortcutEnabled,
             artworkPresentation = xlArtworkPresentation,
             navigationFrozen = xlNavigationFrozen,
+            menuBadgeOwner = xlMenuBadgeOwner,
             onUpPressed = if (isFirstRow) onRequestCarouselFocus else null,
             onHeaderMeasured = onHeaderMeasured,
             onRowMeasured = onXlRowMeasured
@@ -3260,7 +3262,7 @@ private fun ModernCarouselCard(
                     hideCustomLandscapeChromeForTrailer
                 ) {
                     if (
-                        (hasLandscapeLogo || (useLandscapePosters && keepLogoDuringTrailer)) &&
+                        hasLandscapeLogo && !keepLogoDuringTrailer &&
                         showHeavyOverlays &&
                         !hideCustomLandscapeChromeForTrailer
                     ) {
@@ -3401,6 +3403,19 @@ private fun ModernCarouselCard(
                             .graphicsLayer { alpha = topOverlayAlpha }
                             .background(Color.Black)
                     )
+                }
+
+                // The XL logo remains above its trailer. Place the existing
+                // landscape scrim directly beneath both image and fallback
+                // logos, above the media, without applying it twice.
+                if (useLandscapePosters && keepLogoDuringTrailer &&
+                    showHeavyOverlays && !hideCustomLandscapeChromeForTrailer) {
+                    Box(Modifier.fillMaxSize().drawWithCache {
+                        onDrawBehind {
+                            drawRect(MODERN_LANDSCAPE_LOGO_GRADIENT,
+                                alpha = heavyOverlayAlpha.value)
+                        }
+                    })
                 }
 
                 if (
