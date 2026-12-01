@@ -2247,6 +2247,9 @@ internal fun rememberXlBackdropPresentation(
                 scene.complete(boundaryId)
             }
             if (state.token == token) {
+                // A resumed direct exit may have animated only the dimmer;
+                // restore external shading before relinquishing the composite.
+                if (!dark && state.directExit) state.gradientAlpha.snapTo(1f)
                 state.directEntry = false
                 state.directExit = false
                 state.continuousReveal = false
@@ -2299,27 +2302,26 @@ internal fun rememberXlBackdropPresentation(
             state.preview = target.preview
             state.blurred = dark
             val revealToken = state.token
-            try {
-                repeat(2) { withFrameNanos { } }
-                if (dark && !artworkKey.isNullOrBlank())
-                    snapshotFlow { state.ready() }.first { it }
-                else withTimeoutOrNull(2_000L) { snapshotFlow { state.ready() }.first { it } }
-                repeat(warm) { withFrameNanos { } }
-                state.animateCommittedTint(tintScope, fade, dark)
-                if (needsDissolve) withTimeoutOrNull(2_000L) { snapshotFlow { state.transitionFinished() }.first { it } }
-                else {
-                    // Ordinary Crossfade has no XL completion callback.
-                    // Keep its normal duration while the ordinary resolver
-                    // catches up; dropping continuousReveal while owned
-                    // would select the zero-duration owned-image path.
-                    snapshotFlow { latestResolved == target.preview }.first { it }
-                }
-            } finally {
-                if (state.token == revealToken && !scene.backdropPresentationFrozen) {
-                    state.directEntry = false
-                    state.directExit = false
-                    state.continuousReveal = false
-                }
+            // The committed renderer, not this selection coroutine, owns
+            // the gradient. Cancellation before readiness/tint completion
+            // must leave that renderer mounted with its internal shading.
+            repeat(2) { withFrameNanos { } }
+            if (dark && !artworkKey.isNullOrBlank())
+                snapshotFlow { state.ready() }.first { it }
+            else withTimeoutOrNull(2_000L) { snapshotFlow { state.ready() }.first { it } }
+            repeat(warm) { withFrameNanos { } }
+            state.animateCommittedTint(tintScope, fade, dark)
+            if (needsDissolve) withTimeoutOrNull(2_000L) { snapshotFlow { state.transitionFinished() }.first { it } }
+            else {
+                // Ordinary Crossfade has no XL completion callback.
+                // Keep its duration until the ordinary resolver catches up.
+                snapshotFlow { latestResolved == target.preview }.first { it }
+            }
+            if (state.token == revealToken && !scene.backdropPresentationFrozen) {
+                if (!dark && state.directExit) state.gradientAlpha.snapTo(1f)
+                state.directEntry = false
+                state.directExit = false
+                state.continuousReveal = false
             }
             if (!dark && latestResolved == target.preview) state.owned = false
             return@LaunchedEffect
@@ -2388,8 +2390,8 @@ internal fun rememberXlBackdropPresentation(
             repeat(warm) { withFrameNanos { } }
             state.animateCommittedTint(tintScope, fade, dark = false, animateGradient = false)
             withTimeoutOrNull(2_000) { snapshotFlow { state.transitionFinished() }.first { it } }
-            state.directExit = false
             state.gradientAlpha.snapTo(1f)
+            state.directExit = false
             if (boundaryId != null) {
                 snapshotFlow { scene.transition?.let { it.id != boundaryId || it.rowsSettled } ?: true }.first { it }
                 if (boundary?.downwardExit == true) snapshotFlow {
@@ -2451,7 +2453,7 @@ internal fun rememberXlBackdropPresentation(
             return@LaunchedEffect
         }
         if (dark && target.isXl && boundary != null) {
-            state.directExit = false
+            // Retain a sharp exit composite while its replacement is cold.
             if (!state.owned) state.preview = boundary.outgoingBackdrop ?: latestResolved
             state.owned = true
             // Keep the current composite visible while the prepared landscape
@@ -2463,6 +2465,7 @@ internal fun rememberXlBackdropPresentation(
             state.token++
             state.preview = target.preview
             state.blurred = true
+            state.directExit = false
             state.directEntry = true
             state.imageFadeMillis = fade
             state.revealing = true
