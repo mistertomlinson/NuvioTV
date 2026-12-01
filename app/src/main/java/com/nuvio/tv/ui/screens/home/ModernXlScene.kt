@@ -517,6 +517,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
 
     fun startHeldVerticalScroll() {
         returningBurstToOrigin = false
+        returningFromAboveXlKey = null
         clearReturnedHeroContinuation()
         continuousHeldScroll = true
         verticalKeyHeld = true
