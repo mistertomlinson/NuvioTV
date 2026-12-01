@@ -2,6 +2,27 @@ package com.nuvio.tv.ui.screens.home
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
+
+/** Keep all measured rows, even those just outside the viewport. */
+internal data class XlCompactHandoffRow(
+    val index: Int, val key: String, val rawTop: Int, val paintedTop: Float, val bodyHeight: Int
+)
+
+internal fun xlCompactHandoffAnchor(
+    measured: List<XlCompactHandoffRow>, gapsPx: List<Int>, viewportHeight: Int, padding: Int
+): Triple<Int, Int, Map<String, Float>>? {
+    val anchor = measured.filter { it.paintedTop + it.bodyHeight > 0f &&
+        it.paintedTop < viewportHeight }.minByOrNull { kotlin.math.abs(it.paintedTop) } ?: return null
+    val offsets = measured.associate { row ->
+        val removed = if (row.index >= anchor.index)
+            (anchor.index until row.index).sumOf { gapsPx[it] }
+        else -(row.index until anchor.index).sumOf { gapsPx[it] }
+        val compactTop = anchor.paintedTop + row.rawTop - anchor.rawTop - removed
+        row.key to (row.paintedTop - compactTop)
+    }.filterValues { kotlin.math.abs(it) > 0.5f }
+    return Triple(anchor.index, (padding - anchor.paintedTop).roundToInt(), offsets)
+}
 
 /**
  * All distances are physical pixels. Structural offsets anticipate the
