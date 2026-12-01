@@ -1552,4 +1552,55 @@ class XlSceneStateTest {
         assertEquals(0f, xlRetargetVelocity(tracker.current(1216L), 1), 0f)
     }
 
+    @Test fun `three Down then Up through two XL rows restores the skipped portrait clearance`() {
+        val upper = selection("UpperXL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val landscape = selection("Landscape", 2)
+        val lower = selection("LowerXL", 3, true)
+        val scene = XlSceneState(upper)
+        scene.noteVerticalPress(1, 1000L, false)
+        scene.focus(portrait, layout(), focusConfirmed = false)
+        scene.noteVerticalRelease()
+        scene.noteVerticalPress(1, 1350L, false, forceCompact = true)
+        scene.focus(landscape, layout())
+        scene.noteVerticalRelease()
+        assertTrue(scene.interruptedHiddenXlExit)
+        scene.noteVerticalPress(1, 1700L, false)
+        scene.focus(lower, layout())
+        scene.noteVerticalRelease()
+        assertFalse(scene.interruptedHiddenXlExit)
+        scene.noteVerticalPress(-1, 1800L, false)
+        scene.focus(landscape, layout())
+        scene.noteVerticalRelease()
+        assertTrue("Returning from the second XL restores the skipped entrance",
+            scene.interruptedHiddenXlExit)
+        val clearance = if (scene.interruptedHiddenXlExit) 579f else 0f
+        val plan = XlLandingPaintPlan(mapOf(portrait.rowKey to -clearance), clearance)
+        repeat(60) {
+            scene.advanceRapidLanding(landscape, 0f, 0.016f) { plan }
+            assertNull("Never sweep the edge mask across the portrait",
+                scene.continuousPresentationMask(260f))
+        }
+        assertTrue(scene.rapidLandingReady)
+        assertEquals(-579f, scene.continuousLandingOffsetPx(portrait.rowKey), 0.01f)
+    }
+
+    @Test fun `released direct downward exit admits backdrop before separation but held and burst input remain frozen`() {
+        val xl = selection("XL", 0, true)
+        val portrait = selection("Portrait", 1)
+        val scene = XlSceneState(xl)
+        scene.noteVerticalPress(1, 1000L, false)
+        scene.armDeferredDownwardExit(xl.rowKey)
+        scene.focus(portrait, layout(), focusConfirmed = false)
+        assertTrue(scene.backdropPresentationFrozen)
+        scene.noteVerticalRelease()
+        assertTrue(scene.deferredDownwardExit)
+        assertTrue(scene.navigationPresentationFrozen)
+        assertFalse("Artwork can start independently of the delayed row separation",
+            scene.backdropPresentationFrozen)
+        scene.noteVerticalPress(1, 1200L, false, forceCompact = true)
+        assertTrue(scene.continuousVerticalNavigation)
+        assertTrue(scene.backdropPresentationFrozen)
+    }
+
 }
