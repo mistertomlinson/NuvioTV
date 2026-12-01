@@ -34,6 +34,23 @@ internal data class XlLandingPaintPlan(
     val virtualClearancePx: Float
 )
 
+/**
+ * A new ordinary hero cannot acquire its edge mask by covering a visible
+ * portrait. The prior row's geometry must clear first. A retained/returning
+ * ordinary hero is different: it already owns a travelling or stationary
+ * mask and must keep that existing presentation.
+ *
+ * This policy applies only to the compact rapid landing planner. Direct
+ * ordinary-to-ordinary navigation still uses its original fixed hero band.
+ */
+internal fun xlRapidLandingClearsPredecessor(
+    selectedIsXl: Boolean,
+    predecessorIsXl: Boolean,
+    predecessorIsPortrait: Boolean,
+    returningOrdinaryHero: Boolean
+): Boolean = !selectedIsXl &&
+    (predecessorIsXl || (predecessorIsPortrait && !returningOrdinaryHero))
+
 internal fun xlLandingPaintPlan(
     keys: List<String>,
     gapsPx: List<Float>,
