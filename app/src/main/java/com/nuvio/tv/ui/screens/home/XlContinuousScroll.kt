@@ -150,7 +150,12 @@ internal class XlContinuousScroll(
                 list.scroll(MutatePriority.PreventUserInput) {
                     while (true) {
                         val now = withFrameNanos { it }
-                        val dt = ((now - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.024f)
+                        // Preserve elapsed motion time across delayed frames
+                        // during held navigation, without changing tap landings.
+                        val maxFrameSeconds =
+                            if (heldSign != 0) 0.050f else 0.024f
+                        val dt = ((now - lastFrame) / 1_000_000_000f)
+                            .coerceIn(0f, maxFrameSeconds)
                         lastFrame = now
                         if (dt <= 0f) continue
                         val entryScale = xlBurstEntrySpeedScale(fastDownEntry)
@@ -162,7 +167,7 @@ internal class XlContinuousScroll(
                         if (distance == null) break
                         val remaining = if (heldSign > 0) distance.coerceAtLeast(0f) else distance
                         val desired = xlTargetVelocity(remaining, speedNow, acceleration)
-                        if (heldSign != 0) onHeldFrame(dt)
+                        if (heldSign != 0) onHeldFrame(dt.coerceAtMost(0.024f))
                         if (abs(remaining) <= 0.5f && abs(velocity) <= 1f) {
                             if (heldSign == 0 && (selected == null || !onTargetFrame(selected, remaining, dt))) break
                             continue

@@ -35,6 +35,7 @@ fun Modifier.dpadVerticalFastScroll(
     holdAtEdgeUntilRelease: Boolean = false,
     maxForwardScrollPx: () -> Float = { Float.POSITIVE_INFINITY },
     externalVerticalDriver: ((Int) -> Unit)? = null,
+    externalVerticalEdgeReached: (Int) -> Boolean = { false },
 ): Modifier = composed {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -65,11 +66,15 @@ fun Modifier.dpadVerticalFastScroll(
         fun endFastScroll() {
             val mode = modeRef.getAndSet(FastScrollMode.None)
             val direction = directionRef.getAndSet(0)
-            waitingAtEdge.set(false)
+            val alreadyLanded =
+                waitingAtEdge.getAndSet(false) &&
+                    externalVerticalDriver != null
+
             jobRef.getAndSet(null)?.cancel()
             endTimerRef.getAndSet(null)?.cancel()
             setActive(false)
-            if (mode == FastScrollMode.Vertical) {
+
+            if (mode == FastScrollMode.Vertical && !alreadyLanded) {
                 resolveVerticalLanding(if (direction == 0) 1 else direction)
             }
         }
@@ -82,7 +87,18 @@ fun Modifier.dpadVerticalFastScroll(
         }
 
         if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-        if (native.repeatCount == 0) return@onPreviewKeyEvent false
+        if (native.repeatCount == 0) {
+            // Recover cleanly if the previous physical release
+            // was lost. A fresh press is new navigation intent.
+            if (
+                externalVerticalDriver != null &&
+                waitingAtEdge.get()
+            ) {
+                endFastScroll()
+            }
+
+            return@onPreviewKeyEvent false
+        }
 
         if (isHoriz) {
             if (modeRef.get() != FastScrollMode.None) endFastScroll()
@@ -91,6 +107,13 @@ fun Modifier.dpadVerticalFastScroll(
 
         val sign = if (kc == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
         val waitingForRelease = holdAtEdgeUntilRelease && waitingAtEdge.get() && directionRef.get() == sign
+        // A completed external landing remains parked until
+        // physical release. Repeats cannot restart its driver
+        // or schedule a second landing through the timeout.
+        if (waitingForRelease && externalVerticalDriver != null) {
+            return@onPreviewKeyEvent true
+        }
+
         val needsStart = !waitingForRelease && (modeRef.get() != FastScrollMode.Vertical ||
             directionRef.get() != sign || (externalVerticalDriver == null && jobRef.get()?.isActive != true))
 
@@ -142,6 +165,22 @@ fun Modifier.dpadVerticalFastScroll(
                 } catch (_: CancellationException) { }
             })
             }
+        }
+
+        if (
+            holdAtEdgeUntilRelease &&
+            externalVerticalDriver != null &&
+            externalVerticalEdgeReached(sign)
+        ) {
+            waitingAtEdge.set(true)
+            endTimerRef.getAndSet(null)?.cancel()
+
+            // Use the normal landing pipeline while retaining
+            // ownership of the remaining physical repeats.
+            setActive(false)
+            resolveVerticalLanding(sign)
+
+            return@onPreviewKeyEvent true
         }
 
         endTimerRef.getAndSet(null)?.cancel()

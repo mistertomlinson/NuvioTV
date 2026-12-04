@@ -501,7 +501,15 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
 
     fun noteVerticalRelease() { verticalKeyHeld = false }
 
-    fun startHeldVerticalScroll() {
+    private var heldMaskRows: List<HeroCarouselRow> = emptyList()
+
+    val heldMaskGeometryActive: Boolean
+        get() = continuousHeldScroll && heldMaskRows.isNotEmpty()
+
+    fun startHeldVerticalScroll(
+        rows: List<HeroCarouselRow> = emptyList()
+    ) {
+        heldMaskRows = rows
         returningBurstToOrigin = false
         returningFromAboveXlKey = null
         clearReturnedHeroContinuation()
@@ -660,6 +668,68 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
 
     fun retainedBurstOutgoingMask(): Pair<Float, Float>? = retainedBurstPresentation?.mask
 
+    private fun protectHeldXlRows(
+        initialMask: Pair<Float, Float>,
+        ownerIndex: Int,
+        layout: LazyListLayoutInfo?
+    ): Pair<Float, Float>? {
+        if (initialMask.first >= initialMask.second)
+            return null
+
+        if (!heldMaskGeometryActive ||
+            layout == null ||
+            ownerIndex < 0
+        ) return initialMask
+
+        var mask = initialMask
+        val rows = heldMaskRows
+
+        // Only inspect currently measured rows, not every catalog.
+        for (item in layout.visibleItemsInfo) {
+            val row = rows.getOrNull(item.index) ?: continue
+
+            if (!row.isXl ||
+                item.key != row.key ||
+                item.index == ownerIndex
+            ) continue
+
+            // Match the real row graphics-layer translations.
+            val translation =
+                landscapePreXlDrawOffsetPx(item.index, rows) +
+                    previewReturnOffsetForIndex(item.index) +
+                    fixedFollowerOffsetForIndex(item.index) +
+                    continuousLandingOffsetPx(row.key) -
+                    xlContentLiftForRowPx(
+                        item.index,
+                        rows,
+                        XL_CONTENT_LIFT_DP * density
+                    )
+
+            val rowTop =
+                item.offset +
+                    layout.beforeContentPadding +
+                    gapPx(row.key) +
+                    translation
+
+            val rowBottom =
+                item.offset +
+                    layout.beforeContentPadding +
+                    item.size +
+                    translation +
+                    (summaryTrailingGapReductions[row.key]?.value
+                        ?: 0f) * density
+
+            mask = xlHeldMaskOutsideRow(
+                mask,
+                rowTop,
+                rowBottom,
+                xlAboveOwner = item.index < ownerIndex
+            ) ?: return null
+        }
+
+        return mask
+    }
+
     fun retainedPresentationForLayout(layout: LazyListLayoutInfo?): XlRetainedPresentation? {
         cancelledClearanceHero?.let { return it.copy(alpha = cancelledClearanceAlpha) }
         if (returningBurstToOrigin) {
@@ -685,6 +755,27 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                 mask = if (top < bottom) top to bottom else 0f to 0f)
         }
         val frame = retainedBurstPresentation ?: return null
+
+        if (heldMaskGeometryActive && layout != null) {
+            val protectedMask = protectHeldXlRows(
+                frame.mask,
+                frame.originRowIndex,
+                layout
+            )
+
+            return when {
+                protectedMask == null ->
+                    frame.copy(
+                        mask = 0f to 0f,
+                        alpha = 0f
+                    )
+
+                protectedMask == frame.mask -> frame
+
+                else -> frame.copy(mask = protectedMask)
+            }
+        }
+
         val target = selection?.takeIf { it.isXl } ?: return frame
         val info = layout ?: return frame
         val item = info.visibleItemsInfo.firstOrNull { it.key == target.rowKey } ?: return frame
@@ -699,6 +790,22 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     }
 
     fun continuousPresentationMask(ordinaryTopPx: Float, layout: LazyListLayoutInfo? = null): Pair<Float, Float>? {
+        if (
+            continuousVerticalNavigation &&
+            continuousHeldScroll &&
+            !verticalKeyHeld &&
+            selection?.isXl == false &&
+            heldStationaryMaskEpoch == continuousInputEpoch &&
+            rapidLandingRowKey == selection?.rowKey &&
+            rapidLandingItemKey == selection?.itemKey
+        ) {
+            return protectHeldXlRows(
+                0f to ordinaryTopPx,
+                selection?.rowIndex ?: -1,
+                layout
+            )
+        }
+
         if (retractingMaskProgress > 0f) return 0f to (ordinaryTopPx * retractingMaskProgress)
         if (cancelledClearanceHero != null) return null
         if (retainedBurstIdentity != null) return retainedPresentationForLayout(layout)?.mask
@@ -870,8 +977,24 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     private var rapidLandingBlendDirection = 1
     private var retraceLandingOnNextTarget = false
     private var rapidLandingMaskProgress by mutableFloatStateOf(0f)
+
+    private var heldStationaryMaskEpoch by mutableStateOf(-1)
+    private var heldStationaryMaskDecisionEpoch = -1
     var rapidLandingReady = false
         private set
+
+    // Only omit ordinary-row translation layers when every
+    // relevant translation track is at its identity position.
+    fun canOmitHeldIdentityRowLayers(): Boolean =
+        continuousHeldScroll &&
+            verticalKeyHeld &&
+            continuousGapsCollapsed &&
+            fastReturn == null &&
+            previewReturn == null &&
+            verticalMotion == null &&
+            fixedFollowerTranslationPx == 0f &&
+            continuousLandingOffsets.isEmpty() &&
+            continuousLandingStartOffsets.isEmpty()
 
     fun hasContinuousLandingOffset(rowKey: String): Boolean =
         rowKey in continuousLandingOffsets || rowKey in continuousLandingStartOffsets
@@ -927,6 +1050,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
     }
 
     private fun resetRapidLandingIntent() {
+        heldStationaryMaskEpoch = -1
+        heldStationaryMaskDecisionEpoch = -1
         rapidLandingEpoch = -1
         rapidLandingReleasedSeconds = 0f
         rapidLandingRowKey = null
@@ -990,6 +1115,8 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
         advanceCancelledClearanceHero(dt)
         if (rapidLandingEpoch != continuousInputEpoch || rapidLandingRowKey != target.rowKey ||
             rapidLandingItemKey != target.itemKey) {
+            heldStationaryMaskEpoch = -1
+            heldStationaryMaskDecisionEpoch = -1
             rapidLandingEpoch = continuousInputEpoch
             rapidLandingRowKey = target.rowKey
             rapidLandingItemKey = target.itemKey
@@ -1009,6 +1136,71 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
                 rapidLandingReleasedSeconds = maxOf(rapidLandingReleasedSeconds, XL_CONTINUOUS_NAV_INTERVAL_MS / 1000f)
         }
         val accepted = !verticalKeyHeld && rapidLandingReleasedSeconds >= XL_CONTINUOUS_NAV_INTERVAL_MS / 1000f
+
+        // A held ordinary landing has already completed its
+        // actual row travel. Do not manufacture another scroll
+        // delta merely to retire the outgoing metadata mask.
+        //
+        // Preserve the stationary hero band's coverage while the
+        // existing clearance and measured-spacer handoff finishes.
+        var heldHandoffPlan: XlLandingPaintPlan? = null
+
+        if (
+            continuousHeldScroll &&
+            accepted &&
+            !target.isXl &&
+            xlLandingAligned(remaining) &&
+            retainedBurstPresentation != null &&
+            heldStationaryMaskDecisionEpoch != continuousInputEpoch
+        ) {
+            heldStationaryMaskDecisionEpoch = continuousInputEpoch
+
+            val candidate = plan(target)
+
+            // A brief hold can take over an already aligned
+            // ordinary hero immediately below an XL row.
+            // If the destination still owns that same metadata,
+            // do not send its existing mask across stationary rows.
+            val retainedRowKey =
+                retainedBurstPresentation?.metadata?.rowKey
+
+            val sameOrdinaryOwner =
+                retainedRowKey == target.rowKey
+
+            if (candidate.keepHeldOrdinaryMask || sameOrdinaryOwner) {
+                val preserveExistingBand =
+                    xlCanRetainHeldStationaryMask(
+                        sameOrdinaryOwner,
+                        retainedBurstOutgoingMask(),
+                        ordinaryTop.value * density
+                    )
+
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    rapidPresentation.clear()
+
+                    heldStationaryMaskEpoch =
+                        if (preserveExistingBand)
+                            continuousInputEpoch else -1
+
+                    rapidLandingMaskProgress =
+                        if (preserveExistingBand) 1f else 0f
+                }
+
+                // Without an already established band, the
+                // existing paint plan must clear the preceding
+                // row before metadata can begin revealing.
+                heldHandoffPlan = candidate
+
+                XlNavigationTrace.event("HELD_MASK_HANDOFF") {
+                    "row=${target.rowKey} remaining=$remaining " +
+                        "retainedRow=$retainedRowKey " +
+                        "sameOwner=$sameOrdinaryOwner " +
+                        "ordinaryPredecessor=${candidate.keepHeldOrdinaryMask} " +
+                        "preserveBand=$preserveExistingBand"
+                }
+            }
+        }
+
         // XL owns no stationary ordinary hero band. Finish moving the
         // outgoing band out during the approach, rather than leaving an
         // ordinary mask across the XL posters for the entire release gate.
@@ -1027,7 +1219,7 @@ internal class XlSceneState(initial: XlSceneSelection? = null, rows: List<HeroCa
             (!verticalKeyHeld && rapidLandingReleasedSeconds >= 0.07f &&
                 kotlin.math.abs(remaining) <= 180f * density)
         if (canPrepare && rapidLandingPlan == null && retainedBurstPresentation == null) {
-            val prepared = plan(target)
+            val prepared = heldHandoffPlan ?: plan(target)
             rapidLandingPlan = prepared
             retargetLandingPaint(prepared.offsets)
             XlNavigationTrace.event("RAPID_LANDING_ARM") { "row=${target.rowKey} remaining=$remaining clearance=${prepared.virtualClearancePx}" }
@@ -2109,20 +2301,61 @@ internal fun xlSceneMetadataMask(scene: XlSceneState, layout: LazyListLayoutInfo
 /** Keep the hero's empty space attached to its row; never uncover an older row behind it. */
 @Composable
 internal fun Modifier.xlSceneRowsViewport(scene: XlSceneState, list: LazyListState, enabled: Boolean,
-    ordinaryTop: Dp): Modifier {
-    val mask by rememberHomePosterMask(scene, list, enabled, ordinaryTop)
+    ordinaryTop: Dp,
+    sharedMaskState:
+        androidx.compose.runtime.State<Pair<Float, Float>?>? = null
+): Modifier {
+    val mask by (
+        sharedMaskState ?: rememberHomePosterMask(
+            scene, list, enabled, ordinaryTop
+        )
+    )
     // Capture during composition, not during replay of a cached preview draw.
     // Both XL variants require the newly committed focus composition.
     val composedCompactEpoch = scene.compactFocusCompositionEpoch
     return drawWithContent {
         val paintEpoch = scene.focusPaintEpoch
         XlNavigationTrace.event("VIEWPORT_DRAW") { "mask=$mask size=$size focusPaint=$paintEpoch composed=$composedCompactEpoch" }
-        clipRect {
-            val top = mask?.first?.coerceAtLeast(0f) ?: 0f
-            val bottom = mask?.second?.coerceAtMost(size.height) ?: 0f
-            if (top < bottom) clipRect(top = top, bottom = bottom, clipOp = ClipOp.Difference) {
-                this@drawWithContent.drawContent()
-            } else this@drawWithContent.drawContent()
+        val bounds = mask
+        val top = bounds?.first?.coerceAtLeast(0f) ?: 0f
+        val bottom =
+            bounds?.second?.coerceAtMost(size.height) ?: 0f
+
+        when {
+            top >= bottom -> {
+                clipRect {
+                    this@drawWithContent.drawContent()
+                }
+            }
+
+            top <= 0f -> {
+                // A mask touching the top leaves exactly
+                // one visible rectangle below its edge.
+                clipRect(top = bottom) {
+                    this@drawWithContent.drawContent()
+                }
+            }
+
+            bottom >= size.height -> {
+                // A mask touching the bottom leaves exactly
+                // one visible rectangle above its edge.
+                clipRect(bottom = top) {
+                    this@drawWithContent.drawContent()
+                }
+            }
+
+            else -> {
+                // Only an interior mask needs subtraction.
+                clipRect {
+                    clipRect(
+                        top = top,
+                        bottom = bottom,
+                        clipOp = ClipOp.Difference
+                    ) {
+                        this@drawWithContent.drawContent()
+                    }
+                }
+            }
         }
         // The first moving frame is released only after the focus frame has drawn.
         scene.recordFocusPaint(paintEpoch, composedCompactEpoch)
@@ -2200,10 +2433,35 @@ internal fun XlSceneRowHeadroom(
     // Gap changes invalidate measurement only, not the row's composition.
     // These trace sections are emitted only during explicit Android tracing,
     // so they can be correlated with slow XL frames without Logcat or snapshots.
+    val headroomBenchmarkContext =
+        androidx.compose.ui.platform.LocalContext.current
+
+    val isolateHeadroomObservation =
+        remember(headroomBenchmarkContext) {
+            headroomBenchmarkContext
+                .getExternalFilesDir("diagnostics")
+                ?.resolve("isolate-xl-headroom.enabled")
+                ?.isFile == true
+        }
+
+    val isolatedHeadroom =
+        if (isolateHeadroomObservation) {
+            remember(scene, rowKey) {
+                derivedStateOf(structuralEqualityPolicy<Dp?>()) {
+                    scene.headroomValues[rowKey]
+                }
+            }
+        } else null
+
     Spacer(Modifier.layout { measurable, constraints ->
         Unit
         try {
-            val height = (scene.headroomValues[rowKey] ?: target).roundToPx().coerceAtLeast(0)
+            val measuredGap =
+                if (isolatedHeadroom != null)
+                    isolatedHeadroom.value ?: target
+                else scene.headroomValues[rowKey] ?: target
+
+            val height = measuredGap.roundToPx().coerceAtLeast(0)
             val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
             layout(placeable.width, placeable.height) { placeable.place(0, 0) }
         } finally {
@@ -2807,13 +3065,56 @@ internal fun ModernXlAwareHeroTitleBlock(
     // Keep a stable slot through ordinary row changes. An XL exit promotes the
     // destination slot that was already precomposed with the next epoch.
     val slot = remember(scene, epoch) { XlMetadataSlot(snapshot?.rowKey ?: selected?.rowKey.orEmpty(), epoch) }
+    val metadataBenchmarkContext = androidx.compose.ui.platform.LocalContext.current
+
+    val deferNeighborMetadata = remember(metadataBenchmarkContext) {
+        metadataBenchmarkContext.getExternalFilesDir("diagnostics")
+            ?.resolve("defer-xl-neighbor-metadata.enabled")?.isFile == true
+    }
+
+    val eligibleForNeighbors =
+        enabled && !scene.navigationPresentationFrozen && selected?.isXl == true
+
+    var neighborsReady by remember(
+        scene, list, selected?.rowKey,
+        eligibleForNeighbors, deferNeighborMetadata
+    ) {
+        mutableStateOf(!deferNeighborMetadata)
+    }
+
+    LaunchedEffect(
+        scene, list, selected?.rowKey,
+        eligibleForNeighbors, deferNeighborMetadata
+    ) {
+        if (!deferNeighborMetadata || !eligibleForNeighbors)
+            return@LaunchedEffect
+
+        repeat(2) { withFrameNanos { } }
+
+        snapshotFlow {
+            !list.isScrollInProgress &&
+                scene.verticalMotion == null &&
+                scene.previewReturn == null &&
+                scene.fastReturn == null &&
+                !scene.navigationPresentationFrozen &&
+                scene.transition?.rowsSettled != false &&
+                scene.headroomMoving.values.none { it }
+        }.debounce(80L).first { it }
+
+        neighborsReady = true
+    }
+
     XlMetadataHost(
         activeSlot = slot,
         activeSnapshot = snapshot,
-        neighbors = if (enabled && !scene.navigationPresentationFrozen && selected?.isXl == true) adjacentMetadata else emptyList(),
+        neighbors = if (eligibleForNeighbors && neighborsReady)
+            adjacentMetadata else emptyList(),
         nextEpoch = scene.metadataEpoch + 1,
         modifier = modifier.zIndex(1f),
-        retainPreparedLayout = enabled && (move != null || fast != null)
+        retainPreparedLayout = enabled && (
+            move != null || fast != null ||
+                (deferNeighborMetadata && eligibleForNeighbors && !neighborsReady)
+        )
     ) { active, isActive ->
         HeroTitleBlock(
             preview = active.preview,
@@ -2834,7 +3135,10 @@ internal fun ModernXlAwareHeroTitleBlock(
                     scene.incomingTranslation(list.layoutInfo, ordinaryTopPx, density) else 0f
                 val liveRetained = scene.retainedPresentationForLayout(
                     if (scene.retainedBurstIdentity != null &&
-                        (scene.selection?.isXl == true || scene.returningBurstToOrigin)) list.layoutInfo else null
+                        (scene.heldMaskGeometryActive ||
+                            scene.selection?.isXl == true ||
+                            scene.returningBurstToOrigin))
+                        list.layoutInfo else null
                 )?.takeIf {
                     enabled && scene.navigationPresentationFrozen && it.metadata == active && it.epoch == epoch
                 }
@@ -2893,19 +3197,72 @@ internal fun ModernXlAwareHeroTitleBlock(
                 // Never cut its artwork or final summary lines with that mask.
                 val offset = paintedLayer[0]
                 val edge = if (move?.downwardExit == true) scene.outgoingXlBottom(list.layoutInfo) else null
+                val retainedFrame =
+                    if (retained != null)
+                        scene.retainedPresentationForLayout(
+                            list.layoutInfo
+                        )?.takeIf { it.epoch == epoch }
+                    else null
+
                 val top = when {
-                    retained != null -> scene.retainedPresentationForLayout(list.layoutInfo)?.takeIf { it.epoch == epoch }?.clipTop ?: retained.clipTop
+                    retained != null ->
+                        retainedFrame?.clipTop ?: retained.clipTop
                     fast != null -> fast.clipTop
                     enabled && outgoing -> move?.outgoingMetadataClipTop ?: 0f
                     enabled && edge != null -> (edge - metadataLayoutTop[0] - offset).coerceAtLeast(0f)
                     else -> 0f
                 }
                 val screenTop = metadataLayoutTop[0] + offset
-                val visible = maxOf(screenTop + top, 0f) < minOf(screenTop + size.height, viewportHeight)
-                XlNavigationTrace.event("METADATA_DRAW") { "row=${active.rowKey} title=${active.preview.title} top=$screenTop height=${size.height} clip=$top alpha=${paintedLayer[1]} visible=$visible outgoing=$outgoing epoch=$epoch currentEpoch=${scene.metadataEpoch}" }
-                scene.recordMetadata(active, offset, if (visible) paintedLayer[1] else 0f, epoch, top)
-                if (top < size.height) {
-                    if (top > 0f) clipRect(top = top) { this@drawWithContent.drawContent() } else drawContent()
+
+                val heldBounds =
+                    retainedFrame?.mask?.takeIf {
+                        scene.heldMaskGeometryActive
+                    }
+
+                val clippedTop = if (heldBounds != null)
+                    maxOf(top, heldBounds.first - screenTop, 0f)
+                else top
+
+                val clippedBottom = if (heldBounds != null)
+                    minOf(size.height, heldBounds.second - screenTop)
+                else size.height
+
+                val visible =
+                    (heldBounds == null ||
+                        heldBounds.first < heldBounds.second) &&
+                    maxOf(screenTop + clippedTop, 0f) <
+                        minOf(
+                            screenTop + clippedBottom,
+                            viewportHeight
+                        )
+
+                XlNavigationTrace.event("METADATA_DRAW") {
+                    "row=${active.rowKey} title=${active.preview.title} " +
+                        "top=$screenTop height=${size.height} " +
+                        "clip=$clippedTop clipBottom=$clippedBottom " +
+                        "alpha=${paintedLayer[1]} visible=$visible " +
+                        "outgoing=$outgoing epoch=$epoch currentEpoch=${scene.metadataEpoch}"
+                }
+
+                scene.recordMetadata(
+                    active,
+                    offset,
+                    if (visible) paintedLayer[1] else 0f,
+                    epoch,
+                    clippedTop
+                )
+
+                if (visible && clippedTop < clippedBottom) {
+                    if (clippedTop > 0f ||
+                        clippedBottom < size.height
+                    ) {
+                        clipRect(
+                            top = clippedTop,
+                            bottom = clippedBottom
+                        ) {
+                            this@drawWithContent.drawContent()
+                        }
+                    } else drawContent()
                 }
             }
         )

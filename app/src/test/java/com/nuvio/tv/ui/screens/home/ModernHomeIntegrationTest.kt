@@ -501,7 +501,7 @@ class ModernHomeIntegrationTest {
     @Test fun compactRapidVerticalBurstHidesIntermediateMetadata() = verifyRapidVerticalBurst(false)
     @Test fun summaryRapidVerticalBurstHidesIntermediateMetadata() = verifyRapidVerticalBurst(true)
 
-    @Test fun heldDownFromXlKeepsGapsCollapsedThroughTheListEnd() {
+    @Test fun heldDownFromXlKeepsGapsCollapsedUntilFinalBoundaryLanding() {
         val rows = scenarioRows(5)
         val xlKey = catalogRowKey(rows.first())
         val follower = catalogRowKey(rows[1])
@@ -535,22 +535,95 @@ class ModernHomeIntegrationTest {
             scene.continuousVerticalNavigation)
         assertTrue(scene.continuousGapsCollapsed)
         assertEquals(0, scene.gapPx(follower))
-        repeat(30) { i ->
-            heldEvent(KeyEvent.ACTION_DOWN, i + 1, 400L + 64L * i)
+        var landedWhileHeld = false
+        var repeatIndex = 0
+
+        // Continue sending physical Down repeats until the measured
+        // final destination has completed its landing.
+        for (i in 0 until 80) {
+            repeatIndex = i + 1
+            heldEvent(
+                KeyEvent.ACTION_DOWN,
+                repeatIndex,
+                400L + 64L * i
+            )
             advance(64)
-            assertTrue("The held session cannot finish while repeat events arrive", scene.continuousVerticalNavigation)
-            assertTrue(scene.continuousGapsCollapsed)
-            assertEquals(0, scene.gapPx(follower))
+
+            if (!scene.continuousVerticalNavigation) {
+                assertEquals(
+                    "Held navigation may finish only at the final row",
+                    last,
+                    scene.selection?.rowKey
+                )
+                assertFalse(list.isScrollInProgress)
+                landedWhileHeld = true
+                break
+            }
+
+            // Intermediate rows must never reopen their hero gaps.
+            // The final destination may restore its gaps as it settles.
+            if (scene.selection?.rowKey != last) {
+                assertTrue(scene.continuousGapsCollapsed)
+                assertEquals(0, scene.gapPx(follower))
+            }
         }
-        heldEvent(KeyEvent.ACTION_UP, 0, 2400)
+
+        assertTrue(
+            "The final row must settle before physical Down release",
+            landedWhileHeld
+        )
+
+        val offset = list.layoutInfo.visibleItemsInfo
+            .first { it.key == last }.offset
+
+        // Additional held repeats must not restart continuous travel,
+        // collapse gaps again, or move the already settled last row.
+        repeat(8) {
+            repeatIndex++
+            heldEvent(
+                KeyEvent.ACTION_DOWN,
+                repeatIndex,
+                400L + 64L * (repeatIndex - 1)
+            )
+            advance(64)
+
+            assertEquals(last, scene.selection?.rowKey)
+            assertFalse(scene.continuousVerticalNavigation)
+            assertFalse(scene.continuousGapsCollapsed)
+            assertFalse(list.isScrollInProgress)
+            assertEquals(
+                offset,
+                list.layoutInfo.visibleItemsInfo
+                    .first { it.key == last }.offset
+            )
+        }
+
+        heldEvent(
+            KeyEvent.ACTION_UP,
+            0,
+            400L + 64L * repeatIndex
+        )
         advance(2200)
+
         assertEquals(last, scene.selection?.rowKey)
         assertFalse(scene.continuousVerticalNavigation)
         assertFalse(list.isScrollInProgress)
-        val offset = list.layoutInfo.visibleItemsInfo.first { it.key == last }.offset
+
+        assertEquals(
+            "Physical release must not trigger a second landing",
+            offset,
+            list.layoutInfo.visibleItemsInfo
+                .first { it.key == last }.offset
+        )
+
         advance(320)
-        assertEquals("The final row cannot bounce after metadata returns", offset,
-            list.layoutInfo.visibleItemsInfo.first { it.key == last }.offset)
+
+        assertEquals(
+            "The final row cannot bounce after metadata returns",
+            offset,
+            list.layoutInfo.visibleItemsInfo
+                .first { it.key == last }.offset
+        )
     }
 
     @Test fun rapidReversalRetargetsTheSameLogicalRows() {

@@ -48,6 +48,19 @@ class NuvioApplication : Application(), ImageLoaderFactory, Configuration.Provid
                 }
                 add(coil.decode.SvgDecoder.Factory())
             }
+            .eventListenerFactory(
+                if (
+                    getExternalFilesDir("diagnostics")
+                        ?.resolve("image-cache-trace.enabled")
+                        ?.isFile == true
+                ) {
+                    coil.EventListener.Factory {
+                        ImageCacheDiagnosticListener()
+                    }
+                } else {
+                    coil.EventListener.Factory.NONE
+                }
+            )
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.45)

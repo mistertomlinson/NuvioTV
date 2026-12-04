@@ -1971,4 +1971,145 @@ class XlSceneStateTest {
         assertTrue(xlRapidLandingClearsPredecessor(false, true, false, true))
     }
 
+
+
+    @Test fun `held ordinary landing retains stationary mask in both directions`() {
+        for (direction in listOf(-1, 1)) {
+            val target = selection("B", 2)
+            val scene = XlSceneState(target).apply {
+                screenHeight = 540.dp
+                density = 1f
+            }
+
+            scene.recordMetadata(
+                XlMetadataSnapshot(target.rowKey, target.preview)
+            )
+            scene.captureBurstOutgoingMask(0f to 260f)
+            scene.noteVerticalPress(direction, 1000L, false)
+            scene.startHeldVerticalScroll()
+            scene.noteVerticalRelease()
+
+            val plan = XlLandingPaintPlan(
+                mapOf("A" to -300f),
+                300f,
+                keepHeldOrdinaryMask = true
+            )
+
+            repeat(24) {
+                scene.advanceRapidLanding(target, 0f, 0.016f) { plan }
+            }
+
+            assertEquals(
+                0f to 260f,
+                scene.retainedBurstOutgoingMask()
+            )
+
+            repeat(30) {
+                scene.advanceRapidLanding(target, 0f, 0.016f) { plan }
+
+                assertEquals(
+                    "Settled rows must not be exposed by a travelling mask",
+                    0f to 260f,
+                    scene.continuousPresentationMask(260f)
+                )
+            }
+
+            assertNull(scene.retainedBurstPresentation)
+            assertTrue(scene.rapidLandingReady)
+
+            scene.noteVerticalPress(direction, 2000L, false)
+
+            assertNull(
+                "A new input must invalidate the stationary landing mask",
+                scene.continuousPresentationMask(260f)
+            )
+        }
+    }
+
+    @Test fun `held landing without ordinary mask eligibility retains existing travel`() {
+        val target = selection("B", 2)
+        val scene = XlSceneState(target).apply {
+            screenHeight = 540.dp
+            density = 1f
+        }
+
+        scene.captureBurstOutgoingMask(0f to 260f)
+        scene.noteVerticalPress(-1, 1000L, false)
+        scene.startHeldVerticalScroll()
+        scene.noteVerticalRelease()
+
+        val plan = XlLandingPaintPlan(
+            emptyMap(),
+            0f,
+            keepHeldOrdinaryMask = false
+        )
+
+        repeat(26) {
+            scene.advanceRapidLanding(target, 0f, 0.016f) { plan }
+        }
+
+        assertNotNull(scene.retainedBurstPresentation)
+        assertTrue(
+            checkNotNull(scene.retainedBurstOutgoingMask()).first > 0f
+        )
+    }
+
+
+
+    @Test fun `short held landing below XL preserves its own mask`() {
+        for (direction in listOf(-1, 1)) {
+            val target = selection("BelowXL", 3)
+
+            val scene = XlSceneState(target).apply {
+                screenHeight = 540.dp
+                density = 1f
+            }
+
+            scene.recordMetadata(
+                XlMetadataSnapshot(
+                    target.rowKey,
+                    target.preview
+                )
+            )
+
+            scene.captureBurstOutgoingMask(0f to 260f)
+            scene.noteVerticalPress(direction, 1000L, false)
+            scene.startHeldVerticalScroll()
+
+            // The actual list moves a small distance before
+            // settling on the same ordinary destination.
+            scene.advanceBurstOutgoingMask(direction * 16f)
+            scene.noteVerticalRelease()
+
+            val plan = XlLandingPaintPlan(
+                mapOf("XL" to -36f),
+                36f,
+                keepHeldOrdinaryMask = false
+            )
+
+            repeat(24) {
+                scene.advanceRapidLanding(
+                    target, 0f, 0.016f
+                ) { plan }
+            }
+
+            assertNotNull(scene.retainedBurstPresentation)
+
+            repeat(30) {
+                scene.advanceRapidLanding(
+                    target, 0f, 0.016f
+                ) { plan }
+
+                assertEquals(
+                    "A same-owner held landing must not sweep the mask",
+                    0f to 260f,
+                    scene.continuousPresentationMask(260f)
+                )
+            }
+
+            assertNull(scene.retainedBurstPresentation)
+            assertTrue(scene.rapidLandingReady)
+        }
+    }
+
 }

@@ -2763,63 +2763,82 @@ private fun ModernCarouselCard(
     val isAnchored = anchoredSink != null && focusedPosterBackdropExpandEnabled
     val cardWidthPxForAnim = with(density) { cardWidth.toPx() }
     val anchoredWidth = remember { androidx.compose.animation.core.Animatable(cardWidthPxForAnim) }
-    androidx.compose.runtime.LaunchedEffect(
-        isAnchored,
-        effectiveIsExpanded,
-        cardWidth,
-        targetCardWidth,
-        preserveExpandedWidthForFocusHandoff
-    ) {
-        val collapsedPx = with(density) { cardWidth.toPx() }
-        val targetPx = with(density) { targetCardWidth.toPx() }
-        // Ordinary focus loss still snaps immediately so D-pad navigation
-        // never carries width animation work into scrolling. Root-route
-        // navigation is the explicit exception: it intentionally lets the
-        // same spring collapse remain visible before the frozen-frame handoff.
-        if (!isAnchored) {
-            anchoredWidth.snapTo(
-                if (
-                    preserveExpandedWidthForFocusHandoff &&
-                    effectiveIsExpanded
-                ) {
-                    targetPx
-                } else {
-                    collapsedPx
-                }
-            )
-            return@LaunchedEffect
+    val unanchoredWidthTargetPx = with(density) {
+        if (
+            preserveExpandedWidthForFocusHandoff &&
+            effectiveIsExpanded
+        ) {
+            targetCardWidth.toPx()
+        } else {
+            cardWidth.toPx()
         }
-        if (!effectiveIsExpanded) {
-            if (!isFocused && !rootNavigationCollapseExpandedCard) {
-                anchoredWidth.snapTo(collapsedPx)
-            } else {
-                anchoredWidth.animateTo(collapsedPx) {
-                    val sink = anchoredSink ?: return@animateTo
-                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-                        sink(value)
+    }
+
+    // Resting cards already have the correct width.
+    // Avoid launching a coroutine merely to snap to
+    // the value the Animatable already contains.
+    if (
+        isAnchored ||
+        anchoredWidth.value != unanchoredWidthTargetPx
+    ) {
+        androidx.compose.runtime.LaunchedEffect(
+            isAnchored,
+            effectiveIsExpanded,
+            cardWidth,
+            targetCardWidth,
+            preserveExpandedWidthForFocusHandoff
+        ) {
+            val collapsedPx = with(density) { cardWidth.toPx() }
+            val targetPx = with(density) { targetCardWidth.toPx() }
+            // Ordinary focus loss still snaps immediately so D-pad navigation
+            // never carries width animation work into scrolling. Root-route
+            // navigation is the explicit exception: it intentionally lets the
+            // same spring collapse remain visible before the frozen-frame handoff.
+            if (!isAnchored) {
+                anchoredWidth.snapTo(
+                    if (
+                        preserveExpandedWidthForFocusHandoff &&
+                        effectiveIsExpanded
+                    ) {
+                        targetPx
+                    } else {
+                        collapsedPx
+                    }
+                )
+                return@LaunchedEffect
+            }
+            if (!effectiveIsExpanded) {
+                if (!isFocused && !rootNavigationCollapseExpandedCard) {
+                    anchoredWidth.snapTo(collapsedPx)
+                } else {
+                    anchoredWidth.animateTo(collapsedPx) {
+                        val sink = anchoredSink ?: return@animateTo
+                        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                            sink(value)
+                        }
                     }
                 }
+                return@LaunchedEffect
             }
-            return@LaunchedEffect
-        }
-        /*
-         * Genuine expansion already begins from collapsed. Popup/sidebar
-         * restoration instead resumes the visual width that was preserved
-         * during the focus handoff; never rewind that width to collapsed.
-         */
-        if (
-            abs(
-                anchoredWidth.value -
-                    targetPx
-            ) <= 0.5f
-        ) {
-            return@LaunchedEffect
-        }
+            /*
+             * Genuine expansion already begins from collapsed. Popup/sidebar
+             * restoration instead resumes the visual width that was preserved
+             * during the focus handoff; never rewind that width to collapsed.
+             */
+            if (
+                abs(
+                    anchoredWidth.value -
+                        targetPx
+                ) <= 0.5f
+            ) {
+                return@LaunchedEffect
+            }
 
-        anchoredWidth.animateTo(targetPx) {
-            val sink = anchoredSink ?: return@animateTo
-            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-                sink(value)
+            anchoredWidth.animateTo(targetPx) {
+                val sink = anchoredSink ?: return@animateTo
+                androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                    sink(value)
+                }
             }
         }
     }
@@ -3033,13 +3052,22 @@ private fun ModernCarouselCard(
         }
     }
 
-    LaunchedEffect(effectiveIsExpanded, noBackdropImage, playTrailerInExpandedCard) {
-        if (noBackdropImage && playTrailerInExpandedCard && effectiveIsExpanded) {
-            blackOverlayPhase = 1
-            delay(500)
-            blackOverlayPhase = 2
-        } else {
-            blackOverlayPhase = 0
+    val needsTrailerBlackOverlay =
+        noBackdropImage &&
+            playTrailerInExpandedCard &&
+            effectiveIsExpanded
+
+    // Do not launch an overlay coroutine for an
+    // inactive card whose overlay is already cleared.
+    if (needsTrailerBlackOverlay || blackOverlayPhase != 0) {
+        LaunchedEffect(effectiveIsExpanded, noBackdropImage, playTrailerInExpandedCard) {
+            if (needsTrailerBlackOverlay) {
+                blackOverlayPhase = 1
+                delay(500)
+                blackOverlayPhase = 2
+            } else {
+                blackOverlayPhase = 0
+            }
         }
     }
 

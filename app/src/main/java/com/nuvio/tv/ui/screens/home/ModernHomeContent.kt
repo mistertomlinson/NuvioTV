@@ -357,6 +357,18 @@ fun ModernHomeContent(
         ModernCarouselRowBuildCache()
     }
     val context = LocalContext.current
+
+    // Temporary benchmark override. Never modify saved catalog preferences.
+    val forceNoXlForBenchmark = remember(context) {
+        context.getExternalFilesDir("diagnostics")
+            ?.resolve("disable-xl-geometry.enabled")
+            ?.isFile == true
+    }
+
+    val effectiveXlCatalogKeys =
+        if (forceNoXlForBenchmark) emptySet()
+        else uiState.xlCatalogKeys
+
     val density = LocalDensity.current
     val enrichmentReadyRowKeys: Set<String> = uiState.enrichmentReadyRowKeys
     val continueWatchingEnrichmentReady: Boolean = uiState.continueWatchingEnrichmentReady
@@ -406,7 +418,7 @@ fun ModernHomeContent(
         outlineNumberedCatalogKeys,
         uiState.landscapeCatalogKeys,
         uiState.catalogPosterModes,
-        uiState.xlCatalogKeys,
+        effectiveXlCatalogKeys,
         uiState.xlNoSummaryCatalogKeys,
         uiState.releaseReminderBadges,
         enrichmentReadyRowKeys,
@@ -472,7 +484,7 @@ fun ModernHomeContent(
                         cached.showCatalogTypeSuffix == showCatalogTypeSuffixInModern &&
                         cached.hidePlatformName == hidePlatformNameInModern &&
                         cached.mappedRow.numberStyle == cachedNumberStyle &&
-                        cached.mappedRow.isXl == (xlCatalogPreferenceKey(rowKey) in uiState.xlCatalogKeys) &&
+                        cached.mappedRow.isXl == (xlCatalogPreferenceKey(rowKey) in effectiveXlCatalogKeys) &&
                         cached.mappedRow.showXlSummary == (xlCatalogPreferenceKey(rowKey) !in uiState.xlNoSummaryCatalogKeys)
 
                 val mappedRow = if (canReuseMappedRow) {
@@ -504,7 +516,7 @@ fun ModernHomeContent(
                         isLoading = row.isLoading,
                         enrichmentReady = rowEnrichmentReady,
                         landscapePosters = rowUseLandscapePosters,
-                        isXl = xlCatalogPreferenceKey(rowKey) in uiState.xlCatalogKeys,
+                        isXl = xlCatalogPreferenceKey(rowKey) in effectiveXlCatalogKeys,
                         showXlSummary = xlCatalogPreferenceKey(rowKey) !in uiState.xlNoSummaryCatalogKeys,
                         numberStyle = when {
                             rowKey in outlineNumberedCatalogKeys -> NumberStyle.OUTLINE
@@ -2107,6 +2119,14 @@ fun ModernHomeContent(
     }
 
     val hasXlRows = remember(carouselRows) { carouselRows.any { it.isXl } }
+
+    LaunchedEffect(forceNoXlForBenchmark, hasXlRows) {
+        android.util.Log.i(
+            "NuvioXLBench",
+            "overrideDisabled=$forceNoXlForBenchmark hasXlRows=$hasXlRows"
+        )
+    }
+
     val activeRowIsXl = (activeRow ?: carouselRows.firstOrNull())?.isXl == true
     val restoredSceneSelection = remember(carouselRows, focusState, restoredFromSavedState) {
         if (focusSnapshotSavedForNavigation.get() ||
@@ -2134,7 +2154,7 @@ fun ModernHomeContent(
         viewportConfiguration.screenHeightDp
     )
 
-    val xlScene = remember(catalogDisplayedPlatformId, uiState.xlCatalogKeys, uiState.xlNoSummaryCatalogKeys) {
+    val xlScene = remember(catalogDisplayedPlatformId, effectiveXlCatalogKeys, uiState.xlNoSummaryCatalogKeys) {
         val initial = activeRow ?: carouselRows.firstOrNull()
         XlSceneState(restoredSceneSelection ?: initial?.sceneSelection(clampedActiveItemIndex, carouselRows.indexOf(initial)), carouselRows).apply {
             restoringSavedViewport =
@@ -3299,7 +3319,16 @@ fun ModernHomeContent(
         val rowTitleBottom = 14.dp
         val rowsViewportHeightFraction = if (useLandscapePosters) 0.49f else 0.52f
         val rowsViewportHeight = maxHeight * rowsViewportHeightFraction
-        val rowsCanvasHeight = if (hasXlRows) maxHeight else rowsViewportHeight
+        val forceFullOrdinaryViewport = remember(context) {
+            context.getExternalFilesDir("diagnostics")
+                ?.resolve("full-ordinary-viewport.enabled")
+                ?.isFile == true
+        } && forceNoXlForBenchmark
+
+        val rowsCanvasHeight =
+            if (hasXlRows || forceFullOrdinaryViewport)
+                maxHeight
+            else rowsViewportHeight
         val ordinaryRowsTop = maxHeight - rowsViewportHeight
 
         // The configurable centered hero belongs only to the aggregate +
@@ -3396,7 +3425,9 @@ fun ModernHomeContent(
             } else ordinaryRowsTop - heroToCatalogGap + 6.dp - measuredHeroHeight
         }
         val firstRow = carouselRows.firstOrNull()
-        val rowListTopPadding = if (!hasXlRows) 0.dp else if (firstRow?.isXl == true) {
+        val rowListTopPadding = if (forceFullOrdinaryViewport)
+            ordinaryRowsTop
+        else if (!hasXlRows) 0.dp else if (firstRow?.isXl == true) {
             xlBalancedTop(maxHeight.value, (xlScene.summaryRowHeights[firstRow.key] ?: estimatedXlHeight).value,
                 effectiveFullWidthIconRowEnabled).dp
         } else ordinaryRowsTop
@@ -3723,7 +3754,7 @@ fun ModernHomeContent(
             }
         }
         val latestPrefetchCatalogRows by rememberUpdatedState(uiState.catalogRows)
-        val latestPrefetchXlCatalogKeys by rememberUpdatedState(uiState.xlCatalogKeys)
+        val latestPrefetchXlCatalogKeys by rememberUpdatedState(effectiveXlCatalogKeys)
 
         // Enrichment can change a platform's first backdrop URL. Warm the new
         // URLs serially at rest; cancel immediately when navigation resumes.
@@ -5379,8 +5410,43 @@ private fun EnhancedModernHomeRowsListBoundary(
      * dependency explicit at the rows composition boundary.
      */
     val currentXlScene by rememberUpdatedState(xlScene)
-    val posterFadeViewport = remember(xlScene, verticalRowListState, xlSceneEnabled, ordinaryRowTop) {
-        HomePosterFadeViewport(xlScene, verticalRowListState, xlSceneEnabled, ordinaryRowTop)
+    val rowCullContext = LocalContext.current
+    val cullMaskedOrdinaryRows = remember(rowCullContext) {
+        rowCullContext.getExternalFilesDir("diagnostics")
+            ?.resolve("cull-masked-rows.enabled")
+            ?.isFile == true
+    }
+
+
+    val maskBenchmarkContext = LocalContext.current
+    val bypassRowMask = remember(maskBenchmarkContext) {
+        maskBenchmarkContext.getExternalFilesDir("diagnostics")
+            ?.resolve("bypass-xl-row-mask.enabled")
+            ?.isFile == true
+    }
+
+    val sharedPosterMask = rememberHomePosterMask(
+        xlScene,
+        verticalRowListState,
+        xlSceneEnabled,
+        ordinaryRowTop
+    )
+
+    val posterFadeViewport = remember(
+        xlScene,
+        verticalRowListState,
+        xlSceneEnabled,
+        ordinaryRowTop,
+        sharedPosterMask
+    ) {
+        HomePosterFadeViewport(
+            xlScene,
+            verticalRowListState,
+            xlSceneEnabled,
+            ordinaryRowTop,
+            sharedMaskState = sharedPosterMask,
+            bypassRowMask = bypassRowMask
+        )
     }
     val currentXlSceneEnabled by rememberUpdatedState(xlSceneEnabled)
     var activeRowKey by activeRowKeyState
@@ -5455,6 +5521,30 @@ private fun EnhancedModernHomeRowsListBoundary(
 
     val doubleUpRenderedRows =
         doubleUpCompressedRows ?: carouselRows
+
+    val rowLayerBenchmarkContext = LocalContext.current
+
+    val optimizeHeldRowLayers = remember(rowLayerBenchmarkContext) {
+        rowLayerBenchmarkContext.getExternalFilesDir("diagnostics")
+            ?.resolve("omit-idle-xl-layers.enabled")
+            ?.isFile == true
+    }
+
+    val optimizeXlPrefixLayers = remember(rowLayerBenchmarkContext) {
+        rowLayerBenchmarkContext.getExternalFilesDir("diagnostics")
+            ?.resolve("optimize-xl-prefix-layers.enabled")
+            ?.isFile == true
+    }
+
+    val omitHeldIdentityRowLayers by remember(
+        xlScene, optimizeHeldRowLayers
+    ) {
+        derivedStateOf {
+            optimizeHeldRowLayers &&
+                xlScene.canOmitHeldIdentityRowLayers()
+        }
+    }
+
 
     // Capture the painted body position before collapsing historical gaps.
     // Keep that exact row in place across the one structural remeasure.
@@ -5540,11 +5630,21 @@ private fun EnhancedModernHomeRowsListBoundary(
             predecessorIsPortrait = predecessor?.let {
                 !it.isXl && !it.landscapePosters && it.key != "continue_watching"
             } == true,
-            returningOrdinaryHero = scene.returningBurstToOrigin
+            returningOrdinaryHero = scene.returningBurstToOrigin,
+
+            // CW uses the same physical exit as other preceding
+            // rows when a held scroll lands immediately below it.
+            heldContinueWatchingPredecessor =
+                scene.continuousHeldScroll &&
+                    predecessor?.key == "continue_watching"
         )
         return xlLandingPaintPlan(rows.map { it.key }, physicalGaps, selected.rowIndex,
             compressed, clearsPredecessor,
             previousBottom, with(doubleUpDensity) { 48.dp.toPx() })
+            .copy(
+                keepHeldOrdinaryMask =
+                    !selected.isXl && predecessor?.isXl != true
+            )
     }
     val liveLandingPlan by rememberUpdatedState<(XlSceneSelection) -> XlLandingPaintPlan>({ rapidLandingPlan(it) })
     val liveDistance by rememberUpdatedState<(XlSceneSelection) -> Float?>({ compactDistanceTo(it) })
@@ -5569,6 +5669,8 @@ private fun EnhancedModernHomeRowsListBoundary(
             else ordinaryVelocity.sample(sample.first, sample.second, android.os.SystemClock.uptimeMillis())
         }
     }
+    ObserveXlNavigationTrace(xlScene, verticalRowListState)
+
     val continuousScroll = remember(verticalRowListState, xlScene, doubleUpScope) {
         XlContinuousScroll(doubleUpScope, verticalRowListState, { liveScrollDensity },
             { liveDistance(it) }, { liveForwardRemaining() }, { xlScene.recordVerticalVelocity(it) },
@@ -5800,7 +5902,13 @@ private fun EnhancedModernHomeRowsListBoundary(
         modifier = modifier
             .fillMaxWidth()
             .height(rowsViewportHeight)
-            .xlSceneRowsViewport(xlScene, verticalRowListState, xlSceneEnabled, ordinaryRowTop)
+            .xlSceneRowsViewport(
+                xlScene,
+                verticalRowListState,
+                xlSceneEnabled,
+                ordinaryRowTop,
+                sharedMaskState = sharedPosterMask
+            )
             .then(peekTitleModifier)
             .padding(bottom = catalogBottomPadding)
             .focusRequester(contentFocusRequester)
@@ -5880,14 +5988,43 @@ private fun EnhancedModernHomeRowsListBoundary(
                 externalVerticalDriver = if (xlSceneEnabled) ({ sign ->
                     continuousScroll.hold(sign, currentXlScene.inheritedVerticalVelocity())
                 }) else null,
+                externalVerticalEdgeReached = { sign ->
+                    currentXlSceneEnabled &&
+                        currentCarouselRows.isNotEmpty() &&
+                        when {
+                            sign < 0 ->
+                                !verticalRowListState.canScrollBackward &&
+                                    verticalRowListState.firstVisibleItemIndex == 0 &&
+                                    verticalRowListState.firstVisibleItemScrollOffset == 0
+
+                            sign > 0 &&
+                                currentXlScene.continuousGapsCollapsed -> {
+                                val remaining = lastAnchorRemaining()
+                                remaining.isFinite() && remaining <= 0.5f
+                            }
+
+                            else -> false
+                        }
+                },
                 onFastScrollingChanged = { scrolling ->
                     XlNavigationTrace.event("FAST_SCROLL") { "active=$scrolling focused=$activeRowKey" }
                     if (scrolling) {
+                        // A physical hold is not a double-Up tap.
+                        // Repeat events consumed by this modifier
+                        // must also cancel the pending tap shortcut.
+                        doubleUpCurrentPressEligible.set(false)
+                        doubleUpCurrentPressStartedBelowTop.set(false)
+                        doubleUpLastReleaseMs.set(0L)
+                        doubleUpLastReleaseStartedBelowTop.set(false)
+
                         if (currentXlSceneEnabled) {
                             val anchor = if (!currentXlScene.continuousGapsCollapsed) compactScrollAnchor() else null
                             captureRapidPresentation()
-                            currentXlScene.startHeldVerticalScroll()
+                            currentXlScene.startHeldVerticalScroll(
+                                currentCarouselRows
+                            )
                             if (anchor != null) applyCompactHandoff(anchor)
+                            currentXlScene.releaseDoubleUpBackdrop()
                         } else {
                             xlScene.clearBoundaryFocusIntent()
                             xlScene.cancelVerticalMotion()
@@ -5952,8 +6089,82 @@ private fun EnhancedModernHomeRowsListBoundary(
                             null
                         }
 
+                    // The compact XL layout has substantial
+                    // viewport padding and variable row headroom.
+                    // Raw lazy-item offsets are not poster anchors.
+                    val compactLandingIndex =
+                        if (currentXlSceneEnabled &&
+                            currentXlScene.continuousVerticalNavigation &&
+                            currentXlScene.continuousGapsCollapsed
+                        ) {
+                            val focusedIndex = carouselRows.indexOfFirst {
+                                it.key == currentXlScene.selection?.rowKey
+                            }
+
+                            val candidates = visibleItems.mapNotNull { item ->
+                                val row = carouselRows.getOrNull(item.index)
+                                    ?: return@mapNotNull null
+
+                                if (item.key != row.key) return@mapNotNull null
+
+                                val savedIndex = (
+                                    uiCaches.focusedItemByRow[row.key] ?: 0
+                                ).coerceIn(
+                                    0,
+                                    (row.items.size - 1).coerceAtLeast(0)
+                                )
+
+                                val selection = row.sceneSelection(
+                                    savedIndex,
+                                    item.index
+                                ) ?: return@mapNotNull null
+
+                                val distance = compactDistanceTo(selection)
+                                    ?: return@mapNotNull null
+
+                                item.index to distance
+                            }
+
+                            val landing = xlHeldLandingIndex(
+                                candidates,
+                                focusedIndex,
+                                sign
+                            )
+
+                            XlNavigationTrace.event("HELD_ANCHOR_LANDING") {
+                                "sign=$sign focused=$focusedIndex " +
+                                    "target=$landing candidates=$candidates"
+                            }
+
+                            landing
+                        } else null
+
+                    val reachedHeldTop =
+                        currentXlSceneEnabled &&
+                            sign < 0 &&
+                            carouselRows.isNotEmpty() &&
+                            !verticalRowListState.canScrollBackward &&
+                            verticalRowListState.firstVisibleItemIndex == 0 &&
+                            verticalRowListState.firstVisibleItemScrollOffset == 0
+
+                    val reachedHeldBottom =
+                        currentXlSceneEnabled &&
+                            sign > 0 &&
+                            lastIdx >= 0 &&
+                            currentXlScene.continuousGapsCollapsed &&
+                            lastAnchorRemaining().let {
+                                it.isFinite() && it <= 0.5f
+                            }
+
                     val targetRowIndex =
                         when {
+                            reachedHeldTop -> 0
+
+                            reachedHeldBottom -> lastIdx
+
+                            compactLandingIndex != null ->
+                                compactLandingIndex
+
                             lastRowAtBottom ->
                                 lastIdx
 
@@ -7198,11 +7409,107 @@ private fun EnhancedModernHomeRowsListBoundary(
                         doubleUpRenderedRows[i - 1].key != "continue_watching"
                 }
             val hasEarlierXl = xlSceneEnabled && (0 until rowIndex).any { doubleUpRenderedRows[it].isXl }
-            Column(modifier = if (hasCompressiblePrefixBeforeXl || hasEarlierXl) Modifier.graphicsLayer {
-                translationY = xlScene.landscapePreXlDrawOffsetPx(rowIndex, doubleUpRenderedRows) +
-                    xlScene.previewReturnOffsetForIndex(rowIndex)
+            val omitOrdinaryIdentityLayers =
+                !row.isXl && omitHeldIdentityRowLayers
+
+            val needsPrefixLayer =
+                !omitOrdinaryIdentityLayers &&
+                    !(optimizeXlPrefixLayers && omitHeldIdentityRowLayers) &&
+                    (hasCompressiblePrefixBeforeXl || hasEarlierXl)
+
+            val stablePrefixTranslation =
+                if (optimizeXlPrefixLayers && needsPrefixLayer) {
+                    remember(xlScene, rowIndex, doubleUpRenderedRows) {
+                        derivedStateOf(
+                            androidx.compose.runtime.structuralEqualityPolicy<Float>()
+                        ) {
+                            xlScene.landscapePreXlDrawOffsetPx(
+                                rowIndex, doubleUpRenderedRows
+                            ) + xlScene.previewReturnOffsetForIndex(rowIndex)
+                        }
+                    }
+                } else null
+
+            val rowCullModifier =
+                if (cullMaskedOrdinaryRows && xlSceneEnabled && !row.isXl) {
+                    Modifier.drawWithContent {
+                        val bounds = sharedPosterMask.value
+
+                        if (bounds == null ||
+                            bounds.first >= bounds.second ||
+                            xlScene.selection?.rowKey == row.key ||
+                            activeRowKey == row.key
+                        ) {
+                            drawContent()
+                            return@drawWithContent
+                        }
+
+                        val info = verticalRowListState.layoutInfo
+                        val owner = info.visibleItemsInfo.firstOrNull {
+                            it.key == row.key && it.index == rowIndex
+                        }
+
+                        if (owner == null) {
+                            drawContent()
+                            return@drawWithContent
+                        }
+
+                        val prefix = if (needsPrefixLayer) {
+                            xlScene.landscapePreXlDrawOffsetPx(
+                                rowIndex, doubleUpRenderedRows
+                            ) + xlScene.previewReturnOffsetForIndex(rowIndex)
+                        } else 0f
+
+                        val preceding = (rowIndex - 1 downTo 0)
+                            .firstOrNull {
+                                doubleUpRenderedRows[it].isXl
+                            } ?: -1
+
+                        val follower =
+                            if (!omitOrdinaryIdentityLayers && preceding >= 0) {
+                                xlFixedOrdinarySuffixTranslationPx(
+                                    xlScene.verticalMotion,
+                                    rowIndex,
+                                    preceding,
+                                    xlScene.fixedFollowerTranslationPx
+                                )
+                            } else 0f
+
+                        val landing =
+                            if (omitOrdinaryIdentityLayers) 0f
+                            else xlScene.continuousLandingOffsetPx(row.key)
+
+                        val bodyShift = follower + landing
+
+                        // Include both the measured row and its translated
+                        // body, with additional focused-card clearance.
+                        val margin = 64.dp.toPx()
+                        val origin = owner.offset +
+                            info.beforeContentPadding + prefix
+
+                        val paintedTop =
+                            origin + minOf(0f, bodyShift) - margin
+
+                        val paintedBottom =
+                            origin + maxOf(owner.size.toFloat(), size.height) +
+                                maxOf(0f, bodyShift) + margin
+
+                        val fullyCovered =
+                            (bounds.first <= 0f ||
+                                paintedTop >= bounds.first + 1f) &&
+                                paintedBottom <= bounds.second - 1f
+
+                        if (!fullyCovered) drawContent()
+                    }
+                } else Modifier
+
+            Column(modifier = rowCullModifier.then(
+                if (needsPrefixLayer) Modifier.graphicsLayer {
+                translationY = stablePrefixTranslation?.value
+                    ?: (xlScene.landscapePreXlDrawOffsetPx(rowIndex, doubleUpRenderedRows) +
+                        xlScene.previewReturnOffsetForIndex(rowIndex))
                 XlNavigationTrace.event("ROW_PREFIX_LAYER") { "row=${row.key} index=$rowIndex dy=$translationY" }
-            } else Modifier) {
+            } else Modifier)) {
                 XlSceneRowHeadroom(xlScene, row.key, previousRow, row.isXl)
                 // Downward XL exits retain the final measured follower gap.
                 // Move every ordinary row in that suffix by the SAME paint
@@ -7249,8 +7556,11 @@ private fun EnhancedModernHomeRowsListBoundary(
                 } else Modifier
                 // Move only the XL content, not its measured footprint,
                 // the scroll anchor, or the following row's title.
-                val bodyTranslation = if (row.isXl || fixedOrdinarySuffix ||
-                    (xlSceneEnabled && xlScene.hasContinuousLandingOffset(row.key))) Modifier.graphicsLayer {
+                val bodyTranslation = if (
+                    !omitOrdinaryIdentityLayers &&
+                    (row.isXl || fixedOrdinarySuffix ||
+                        (xlSceneEnabled && xlScene.hasContinuousLandingOffset(row.key)))
+                ) Modifier.graphicsLayer {
                     val follower = if (fixedOrdinarySuffix) xlFixedOrdinarySuffixTranslationPx(
                         xlScene.verticalMotion, rowIndex, precedingXlIndex,
                         xlScene.fixedFollowerTranslationPx

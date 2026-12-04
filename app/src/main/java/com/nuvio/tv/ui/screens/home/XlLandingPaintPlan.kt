@@ -31,7 +31,8 @@ internal fun xlCompactHandoffAnchor(
  */
 internal data class XlLandingPaintPlan(
     val offsets: Map<String, Float>,
-    val virtualClearancePx: Float
+    val virtualClearancePx: Float,
+    val keepHeldOrdinaryMask: Boolean = false
 )
 
 /**
@@ -47,9 +48,14 @@ internal fun xlRapidLandingClearsPredecessor(
     selectedIsXl: Boolean,
     predecessorIsXl: Boolean,
     predecessorIsPortrait: Boolean,
-    returningOrdinaryHero: Boolean
+    returningOrdinaryHero: Boolean,
+    heldContinueWatchingPredecessor: Boolean = false
 ): Boolean = !selectedIsXl &&
-    (predecessorIsXl || (predecessorIsPortrait && !returningOrdinaryHero))
+    (
+        predecessorIsXl ||
+        heldContinueWatchingPredecessor ||
+        (predecessorIsPortrait && !returningOrdinaryHero)
+    )
 
 internal fun xlLandingPaintPlan(
     keys: List<String>,
@@ -152,4 +158,94 @@ internal fun xlMissingTitlePeekTop(rawTop: Float, translation: Float, viewport: 
     if (!rawTop.isFinite() || !translation.isFinite() || viewport <= 0f) return null
     val top = rawTop + translation
     return top.takeIf { rawTop >= viewport && it < viewport && it >= viewport * 0.75f }
+}
+
+
+/**
+ * Resolve a held-scroll landing using the same physical poster
+ * alignment distances as the continuous scroll driver.
+ *
+ * When the current focus is still measurable, do not select
+ * a row behind it in the direction of the held input.
+ */
+internal fun xlHeldLandingIndex(
+    candidates: List<Pair<Int, Float>>,
+    focusedIndex: Int,
+    direction: Int
+): Int? {
+    val measured = candidates.filter {
+        it.second.isFinite()
+    }
+
+    if (measured.isEmpty()) return null
+
+    val focusMeasured = measured.any {
+        it.first == focusedIndex
+    }
+
+    val directional = if (focusMeasured) {
+        measured.filter {
+            when {
+                direction < 0 -> it.first <= focusedIndex
+                direction > 0 -> it.first >= focusedIndex
+                else -> true
+            }
+        }
+    } else measured
+
+    return directional.minWithOrNull(
+        compareBy<Pair<Int, Float>> {
+            kotlin.math.abs(it.second)
+        }.thenBy {
+            if (it.first == focusedIndex) 0 else 1
+        }
+    )?.first
+}
+
+
+/**
+ * Restrict a travelling ordinary hero mask to its own side
+ * of an intersecting XL row. Do not translate the mask:
+ * doing so would uncover unrelated posters elsewhere.
+ */
+internal fun xlHeldMaskOutsideRow(
+    mask: Pair<Float, Float>,
+    rowTop: Float,
+    rowBottom: Float,
+    xlAboveOwner: Boolean
+): Pair<Float, Float>? {
+    if (mask.first >= mask.second) return null
+    if (rowTop >= rowBottom ||
+        rowBottom <= mask.first ||
+        rowTop >= mask.second
+    ) return mask
+
+    val top = if (xlAboveOwner)
+        maxOf(mask.first, rowBottom) else mask.first
+
+    val bottom = if (xlAboveOwner)
+        mask.second else minOf(mask.second, rowTop)
+
+    return if (top < bottom) top to bottom else null
+}
+
+/**
+ * Only preserve an existing stationary band when it already
+ * covers substantially the same region. A new destination
+ * cannot instantly acquire a full-height opaque mask.
+ */
+internal fun xlCanRetainHeldStationaryMask(
+    sameOwner: Boolean,
+    mask: Pair<Float, Float>?,
+    ordinaryTopPx: Float
+): Boolean {
+    if (!sameOwner || mask == null || ordinaryTopPx <= 0f)
+        return false
+
+    val covered = (
+        minOf(mask.second, ordinaryTopPx) -
+            maxOf(mask.first, 0f)
+        ).coerceAtLeast(0f)
+
+    return covered >= ordinaryTopPx * 0.8f
 }

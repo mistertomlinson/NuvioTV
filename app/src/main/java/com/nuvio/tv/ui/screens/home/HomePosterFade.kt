@@ -17,17 +17,76 @@ internal val HOME_POSTER_FADE_HEIGHT = 20.dp
 
 @Stable
 internal data class HomePosterFadeViewport(val scene: XlSceneState, val list: LazyListState,
-    val enabled: Boolean, val ordinaryTop: Dp)
+    val enabled: Boolean,
+    val ordinaryTop: Dp,
+    val sharedMaskState: State<Pair<Float, Float>?>? = null,
+    val bypassRowMask: Boolean = false
+)
 
-private data class PosterFadeGeometry(val top: Float, val clearUntil: Float, val end: Float)
-private val hiddenPoster = PosterFadeGeometry(0f, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+internal data class PosterFadeGeometry(
+    val top: Float,
+    val clearUntil: Float,
+    val end: Float,
+    val drawFeather: Boolean = true
+)
+
+internal val hiddenPoster = PosterFadeGeometry(
+    0f,
+    Float.POSITIVE_INFINITY,
+    Float.POSITIVE_INFINITY,
+    drawFeather = false
+)
+
+/**
+ * Preserve the original visible mask and focused-card
+ * overhang. Offscreen portions have no visible contribution
+ * and must not cause additional feather rendering.
+ */
+internal fun posterFadeGeometry(
+    top: Float,
+    clearUntil: Float,
+    end: Float,
+    height: Float,
+    overhang: Float
+): PosterFadeGeometry? {
+    val lowerBound = -overhang
+    val upperBound = height + overhang
+
+    return when {
+        end <= lowerBound || top >= upperBound -> null
+
+        top <= lowerBound &&
+            clearUntil >= upperBound -> hiddenPoster
+
+        clearUntil >= upperBound ->
+            PosterFadeGeometry(
+                top = top.coerceAtLeast(lowerBound),
+                clearUntil = upperBound,
+                end = upperBound,
+                drawFeather = false
+            )
+
+        else -> PosterFadeGeometry(
+            top = top.coerceAtLeast(lowerBound),
+            clearUntil = clearUntil,
+            end = end
+        )
+    }
+}
 
 /** Only the narrow feather strip needs a surface; both draws reuse the poster display list. */
 @Composable
 internal fun Modifier.homePosterFade(viewport: HomePosterFadeViewport?, rowKey: String): Modifier {
-    if (viewport == null) return this
+    if (viewport == null || viewport.bypassRowMask) return this
     val density = LocalDensity.current
-    val mask by rememberHomePosterMask(viewport.scene, viewport.list, viewport.enabled, viewport.ordinaryTop)
+    val mask by (
+        viewport.sharedMaskState ?: rememberHomePosterMask(
+            viewport.scene,
+            viewport.list,
+            viewport.enabled,
+            viewport.ordinaryTop
+        )
+    )
     var bodyHeight by remember(rowKey) { mutableIntStateOf(0) }
     val geometry by remember(viewport, rowKey, density) {
         derivedStateOf {
@@ -50,11 +109,13 @@ internal fun Modifier.homePosterFade(viewport: HomePosterFadeViewport?, rowKey: 
                 val height = bodyHeight.takeIf { it > 0 }?.toFloat()
                     ?: (owner.size - (bodyTop - owner.offset - info.beforeContentPadding))
                 val overhang = 48.dp.toPx()
-                when {
-                    end <= -overhang || top >= height + overhang -> null
-                    top <= -overhang && clearUntil >= height + overhang -> hiddenPoster
-                    else -> PosterFadeGeometry(top, clearUntil, end)
-                }
+                posterFadeGeometry(
+                    top,
+                    clearUntil,
+                    end,
+                    height,
+                    overhang
+                )
             }
         }
     }
@@ -80,16 +141,42 @@ internal fun Modifier.homePosterFade(viewport: HomePosterFadeViewport?, rowKey: 
                     }
                     // Bound the destination-in operation to 20dp, not a row or
                     // the screen. The inner graphics layer caches actual cards.
-                    clipRect(top = edge.clearUntil, bottom = edge.end) {
-                        val canvas = drawContext.canvas.nativeCanvas
-                        val saved = canvas.saveLayer(-overhang, edge.clearUntil,
-                            size.width + overhang, edge.end, null)
-                        this@onDrawWithContent.drawContent()
-                        matrix.setScale(1f, fadeHeight)
-                        matrix.postTranslate(0f, edge.clearUntil)
-                        paint.shader.setLocalMatrix(matrix)
-                        canvas.drawRect(-overhang, edge.clearUntil, size.width + overhang, edge.end, paint)
-                        canvas.restoreToCount(saved)
+                    if (edge.drawFeather) {
+                        clipRect(
+                            top = edge.clearUntil,
+                            bottom = edge.end
+                        ) {
+                            val canvas =
+                                drawContext.canvas.nativeCanvas
+
+                            val saved = canvas.saveLayer(
+                                -overhang,
+                                edge.clearUntil,
+                                size.width + overhang,
+                                edge.end,
+                                null
+                            )
+
+                            this@onDrawWithContent.drawContent()
+
+                            matrix.setScale(1f, fadeHeight)
+                            matrix.postTranslate(
+                                0f,
+                                edge.clearUntil
+                            )
+
+                            paint.shader.setLocalMatrix(matrix)
+
+                            canvas.drawRect(
+                                -overhang,
+                                edge.clearUntil,
+                                size.width + overhang,
+                                edge.end,
+                                paint
+                            )
+
+                            canvas.restoreToCount(saved)
+                        }
                     }
                 }
             }
@@ -110,8 +197,11 @@ internal fun rememberHomePosterMask(scene: XlSceneState, list: LazyListState, en
                     // occupies its first 32dp, before the 40dp poster anchor.
                     !enabled -> 0f to 0f
                     scene.navigationPresentationFrozen -> scene.continuousPresentationMask(ordinaryTop.toPx(),
-                        if (scene.retainedBurstIdentity != null &&
-                            (scene.selection?.isXl == true || scene.returningBurstToOrigin)) list.layoutInfo else null)
+                        if (scene.heldMaskGeometryActive ||
+                            (scene.retainedBurstIdentity != null &&
+                                (scene.selection?.isXl == true ||
+                                    scene.returningBurstToOrigin)))
+                            list.layoutInfo else null)
                     scene.ordinaryVerticalHold != null && scene.selection?.isXl == false ->
                         scene.ordinaryVerticalHoldOffset to (scene.ordinaryVerticalHoldOffset + ordinaryTop.toPx())
                     scene.transition == null && scene.fastReturn == null ->
