@@ -5988,29 +5988,11 @@ private fun EnhancedModernHomeRowsListBoundary(
             }
             .then(
                 if (
-                    remember(rowCullContext) {
-                        rowCullContext.getExternalFilesDir("diagnostics")
-                            ?.resolve("simplify-held-semantics.enabled")
-                            ?.isFile == true
-                    } &&
+                    rememberProjectivyHeldSemanticsAllowed(rowCullContext) &&
                     xlScene.continuousHeldScroll &&
                     xlScene.verticalKeyHeld
                 ) {
-                    val manager = rowCullContext.getSystemService(
-                        android.view.accessibility.AccessibilityManager::class.java
-                    )
-                    val services = manager?.getEnabledAccessibilityServiceList(
-                        android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
-                    ).orEmpty()
-
-                    if (
-                        manager?.isTouchExplorationEnabled == false &&
-                        services.size == 1 &&
-                        services.first().resolveInfo.serviceInfo.packageName ==
-                            "com.spocky.projengmenu"
-                    ) {
-                        Modifier.clearAndSetSemantics {}
-                    } else Modifier
+                    Modifier.clearAndSetSemantics {}
                 } else Modifier
             )
             .dpadVerticalFastScroll(
