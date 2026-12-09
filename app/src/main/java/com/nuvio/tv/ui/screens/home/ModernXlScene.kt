@@ -2269,7 +2269,11 @@ internal fun xlSceneOutgoingMetadataVisible(scene: XlSceneState, layout: LazyLis
 internal fun xlSceneMetadataMask(scene: XlSceneState, layout: LazyListLayoutInfo, enabled: Boolean,
     ordinaryTopPx: Float, density: Float, viewportHeightPx: Float = Float.POSITIVE_INFINITY): Pair<Float, Float>? {
     if (!enabled) return null
-    if (scene.navigationPresentationFrozen) return scene.continuousPresentationMask(ordinaryTopPx, layout)
+    if (scene.navigationPresentationFrozen) {
+        return xlPerfTrace("NuvioXL:ResolveMask") {
+            scene.continuousPresentationMask(ordinaryTopPx, layout)
+        }
+    }
     if (scene.ordinaryVerticalHold != null && scene.selection?.isXl == false) {
         val offset = scene.ordinaryVerticalHoldOffset
         return offset to (offset + ordinaryTopPx)
@@ -2454,7 +2458,7 @@ internal fun XlSceneRowHeadroom(
         } else null
 
     Spacer(Modifier.layout { measurable, constraints ->
-        Unit
+        android.os.Trace.beginSection("NuvioXL:HeadroomMeasure")
         try {
             val measuredGap =
                 if (isolatedHeadroom != null)
@@ -2465,7 +2469,7 @@ internal fun XlSceneRowHeadroom(
             val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
             layout(placeable.width, placeable.height) { placeable.place(0, 0) }
         } finally {
-            Unit
+            android.os.Trace.endSection()
         }
     }.testTag("xl-headroom-$rowKey"))
 }

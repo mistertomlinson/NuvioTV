@@ -31,6 +31,7 @@ class NuvioApplication : Application(), ImageLoaderFactory, Configuration.Provid
             .build()
 
     override fun onCreate() {
+        configureShapeSemanticsExperiment(this)
         super.onCreate()
         PlaybackTrace.install(this)
         HomeScreenChannelWorker.schedule(this)
@@ -79,4 +80,27 @@ class NuvioApplication : Application(), ImageLoaderFactory, Configuration.Provid
             .crossfade(false)
             .build()
     }
+}
+
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun configureShapeSemanticsExperiment(
+    context: android.content.Context
+) {
+    val disableShapeSemantics =
+        context.getExternalFilesDir("diagnostics")
+            ?.resolve("disable-shape-semantics.enabled")
+            ?.isFile == true
+
+    if (disableShapeSemantics) {
+        androidx.compose.ui.ComposeUiFlags
+            .isGraphicsLayerShapeSemanticsEnabled = false
+    }
+
+    android.util.Log.i(
+        "NuvioAccessibility",
+        "Graphics layer shape semantics enabled=" +
+            androidx.compose.ui.ComposeUiFlags
+                .isGraphicsLayerShapeSemanticsEnabled
+    )
 }

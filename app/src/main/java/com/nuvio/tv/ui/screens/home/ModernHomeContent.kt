@@ -5,6 +5,7 @@
 
 package com.nuvio.tv.ui.screens.home
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.nuvio.tv.ui.util.dpadVerticalFastScroll
 import androidx.compose.animation.Crossfade
 import androidx.compose.ui.draw.drawWithContent
@@ -5418,6 +5419,12 @@ private fun EnhancedModernHomeRowsListBoundary(
     }
 
 
+    val restrictRowCullingToHeldScroll = remember(rowCullContext) {
+        rowCullContext.getExternalFilesDir("diagnostics")
+            ?.resolve("cull-masked-rows-held-only.enabled")
+            ?.isFile == true
+    }
+
     val maskBenchmarkContext = LocalContext.current
     val bypassRowMask = remember(maskBenchmarkContext) {
         maskBenchmarkContext.getExternalFilesDir("diagnostics")
@@ -5979,6 +5986,33 @@ private fun EnhancedModernHomeRowsListBoundary(
                 }
                 false
             }
+            .then(
+                if (
+                    remember(rowCullContext) {
+                        rowCullContext.getExternalFilesDir("diagnostics")
+                            ?.resolve("simplify-held-semantics.enabled")
+                            ?.isFile == true
+                    } &&
+                    xlScene.continuousHeldScroll &&
+                    xlScene.verticalKeyHeld
+                ) {
+                    val manager = rowCullContext.getSystemService(
+                        android.view.accessibility.AccessibilityManager::class.java
+                    )
+                    val services = manager?.getEnabledAccessibilityServiceList(
+                        android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+                    ).orEmpty()
+
+                    if (
+                        manager?.isTouchExplorationEnabled == false &&
+                        services.size == 1 &&
+                        services.first().resolveInfo.serviceInfo.packageName ==
+                            "com.spocky.projengmenu"
+                    ) {
+                        Modifier.clearAndSetSemantics {}
+                    } else Modifier
+                } else Modifier
+            )
             .dpadVerticalFastScroll(
                 scrollableState = verticalRowListState,
                 verticalVelocityDpPerSec = 1200f,
@@ -7433,6 +7467,15 @@ private fun EnhancedModernHomeRowsListBoundary(
             val rowCullModifier =
                 if (cullMaskedOrdinaryRows && xlSceneEnabled && !row.isXl) {
                     Modifier.drawWithContent {
+                        // Keep ordinary navigation on the original draw path.
+                        if (restrictRowCullingToHeldScroll &&
+                            !(xlScene.continuousHeldScroll &&
+                                xlScene.verticalKeyHeld)
+                        ) {
+                            drawContent()
+                            return@drawWithContent
+                        }
+
                         val bounds = sharedPosterMask.value
 
                         if (bounds == null ||

@@ -10,6 +10,18 @@ import kotlin.math.abs
 import kotlin.math.sign
 import kotlin.math.sqrt
 
+internal inline fun <T> xlPerfTrace(
+    section: String,
+    block: () -> T
+): T {
+    android.os.Trace.beginSection(section)
+    try {
+        return block()
+    } finally {
+        android.os.Trace.endSection()
+    }
+}
+
 internal const val XL_BURST_SPEED_DP_PER_SEC = 1200f
 internal const val XL_BURST_ACCEL_DP_PER_SEC2 = 6000f
 // Only the ordinary-to-XL Down takeover gets the faster entrance profile.
@@ -167,7 +179,11 @@ internal class XlContinuousScroll(
                         if (distance == null) break
                         val remaining = if (heldSign > 0) distance.coerceAtLeast(0f) else distance
                         val desired = xlTargetVelocity(remaining, speedNow, acceleration)
-                        if (heldSign != 0) onHeldFrame(dt.coerceAtMost(0.024f))
+                        if (heldSign != 0) {
+                            xlPerfTrace("NuvioXL:HeldPaint") {
+                                onHeldFrame(dt.coerceAtMost(0.024f))
+                            }
+                        }
                         if (abs(remaining) <= 0.5f && abs(velocity) <= 1f) {
                             if (heldSign == 0 && (selected == null || !onTargetFrame(selected, remaining, dt))) break
                             continue
@@ -191,8 +207,21 @@ internal class XlContinuousScroll(
                             onVelocity(0f)
                             continue
                         }
-                        val consumed = scrollBy(delta)
-                        onScrollDelta(consumed)
+                        val consumed = if (heldSign != 0) {
+                            xlPerfTrace(
+                                if (heldSign < 0)
+                                    "NuvioXL:ScrollByUp"
+                                else "NuvioXL:ScrollByDown"
+                            ) {
+                                scrollBy(delta)
+                            }
+                        } else scrollBy(delta)
+
+                        if (heldSign != 0) {
+                            xlPerfTrace("NuvioXL:AdvanceMask") {
+                                onScrollDelta(consumed)
+                            }
+                        } else onScrollDelta(consumed)
                         val hitLimit = abs(delta) > 1f && abs(consumed) < 0.5f
                         velocity = if (hitLimit || abs(remaining - delta) <= 0.5f) 0f else next
                         onVelocity(velocity)

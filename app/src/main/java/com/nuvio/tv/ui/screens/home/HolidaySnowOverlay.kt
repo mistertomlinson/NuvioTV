@@ -640,6 +640,11 @@ private class SeasonalSnowSurfaceView(
     @Volatile
     private var currentState: SeasonalSnowState? = null
 
+    private val adaptiveScrollFps =
+        context.getExternalFilesDir("diagnostics")
+            ?.resolve("snow-scroll-fps-cap.enabled")
+            ?.isFile == true
+
     private val running = AtomicBoolean(false)
     private var renderThread: Thread? = null
 
@@ -952,8 +957,17 @@ private class SeasonalSnowSurfaceView(
 
                 val config = currentConfig
                 val state = currentState
-                val targetFps =
+                val configuredFps =
                     config.targetFps.coerceIn(1, 60)
+
+                val targetFps =
+                    if (adaptiveScrollFps &&
+                        SeasonalSnowRuntime.homeScrolling.value
+                    ) {
+                        configuredFps.coerceAtMost(24)
+                    } else {
+                        configuredFps
+                    }
                 val frameIntervalNanos =
                     NANOS_PER_SECOND.toLong() /
                         targetFps
