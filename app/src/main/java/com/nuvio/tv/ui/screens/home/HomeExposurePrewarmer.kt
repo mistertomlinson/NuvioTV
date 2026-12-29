@@ -65,5 +65,43 @@ internal data class HomeExposureWindow(
     val rowKey: String,
     val imageUrls: List<String>,
     val requestWidthPx: Int,
-    val requestHeightPx: Int
+    val requestHeightPx: Int,
+    val isXlFeatured: Boolean = false
 )
+
+
+/**
+ * The XL card can become visible before its row receives focus.
+ * Keep at most two featured cards inside the established three-row lookahead.
+ * Including the focused row preserves a previously started window on landing.
+ */
+internal fun <Row> homeXlFeaturedExposureRows(
+    rows: List<Row>,
+    focusedRowIndex: Int,
+    isXl: (Row) -> Boolean,
+    canPrewarm: (Row) -> Boolean
+): List<Row> {
+    if (focusedRowIndex !in rows.indices) return emptyList()
+    return rows.subList(
+        focusedRowIndex,
+        minOf(focusedRowIndex + 4, rows.size)
+    ).asSequence()
+        .filter { isXl(it) && canPrewarm(it) }
+        .take(2)
+        .toList()
+}
+
+internal fun homeXlFeaturedItemIndex(
+    itemCount: Int,
+    rememberedIndex: Int?,
+    savedIndex: Int?
+): Int? {
+    if (itemCount <= 0) return null
+    return (rememberedIndex ?: savedIndex ?: 0)
+        .coerceIn(0, itemCount - 1)
+}
+
+internal fun shouldStartXlFeaturedExposure(
+    fastScrolling: Boolean,
+    scrolling: Boolean
+): Boolean = !fastScrolling && !scrolling

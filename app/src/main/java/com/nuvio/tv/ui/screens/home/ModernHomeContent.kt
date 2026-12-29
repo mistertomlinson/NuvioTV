@@ -166,6 +166,8 @@ private data class HomeExposureSnapshot(
     val posterHeightDp: Int,
     val expandPortraitCards: Boolean,
     val screenWidthDp: Int,
+    val screenHeightDp: Int,
+    val xlLargeMetadata: Boolean,
     val savedRowScrollIndices: Map<String, Int>,
     val scrolling: Boolean
 )
@@ -2185,6 +2187,13 @@ fun ModernHomeContent(
     val latestScreenWidthDp by rememberUpdatedState(
         androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
     )
+    val latestScreenHeightDp by rememberUpdatedState(
+        viewportConfiguration.screenHeightDp
+    )
+    val latestXlLargeMetadata by rememberUpdatedState(
+        if (aggregatePlatformsEnabled && fullWidthIconRowEnabled)
+            heroMetadataLarge else true
+    )
 
     /*
      * Prepare complete exposed windows before their landscape bridge receives
@@ -2203,7 +2212,17 @@ fun ModernHomeContent(
         val prewarmer = HomeExposurePrewarmer(
             scope = this,
             isWarm = exposureCache::isWarm,
-            prewarm = exposureCache::prewarm
+            prewarm = { window ->
+                // A queued XL request may acquire a permit after navigation
+                // resumes. Do not start that additional decode while scrolling.
+                if (!window.isXlFeatured || shouldStartXlFeaturedExposure(
+                    fastScrolling = isFastScrollingRef.value,
+                    scrolling = verticalRowListState.isScrollInProgress ||
+                        rowListStates.values.any { it.isScrollInProgress }
+                )) {
+                    exposureCache.prewarm(window)
+                }
+            }
         )
 
         combine(
@@ -2219,6 +2238,8 @@ fun ModernHomeContent(
                     posterHeightDp = latestPosterCardHeightDp,
                     expandPortraitCards = latestEffectiveExpandEnabled,
                     screenWidthDp = latestScreenWidthDp,
+                    screenHeightDp = latestScreenHeightDp,
+                    xlLargeMetadata = latestXlLargeMetadata,
                     savedRowScrollIndices = latestCatalogRowScrollStates,
                     scrolling = verticalRowListState.isScrollInProgress ||
                         rowListStates.values.any { it.isScrollInProgress }
@@ -2232,11 +2253,54 @@ fun ModernHomeContent(
             if (fastScrolling || snapshot.scrolling) return@collect
 
             val rows = snapshot.rows
+            val xlTargets = homeXlFeaturedExposureRows(
+                rows = rows,
+                focusedRowIndex = rows.indexOfFirst {
+                    it.key == snapshot.activeRowKey
+                },
+                isXl = { it.isXl },
+                canPrewarm = {
+                    it.key != "continue_watching" && it.items.isNotEmpty()
+                }
+            )
+            val xlWindows = if (
+                xlTargets.isEmpty() || snapshot.screenWidthDp <= 0 ||
+                snapshot.screenHeightDp <= 0
+            ) emptyList() else {
+                val geometry = xlRowGeometry(
+                    snapshot.screenWidthDp.toFloat(),
+                    snapshot.screenHeightDp.toFloat(),
+                    snapshot.xlLargeMetadata
+                )
+                xlTargets.mapNotNull { targetRow ->
+                    val index = homeXlFeaturedItemIndex(
+                        targetRow.items.size,
+                        uiCaches.focusedItemByRow[targetRow.key],
+                        snapshot.savedRowScrollIndices[targetRow.key]
+                    ) ?: return@mapNotNull null
+
+                    val image = targetRow.items[index].xlLandscapeImageUrl()
+                        ?: return@mapNotNull null
+
+                    HomeExposureWindow(
+                        rowKey = targetRow.key,
+                        imageUrls = listOf(image),
+                        requestWidthPx = with(density) {
+                            geometry.featuredWidth.dp.roundToPx()
+                        },
+                        requestHeightPx = with(density) {
+                            geometry.cardHeight.dp.roundToPx()
+                        },
+                        isXlFeatured = true
+                    )
+                }
+            }
+
             val portraitWidth = snapshot.posterWidthDp.dp
             val portraitHeight = snapshot.posterHeightDp.dp
             if (snapshot.universalLandscape || portraitWidth <= 0.dp || portraitHeight <= 0.dp) {
-                exposureCache.retainWindows(emptyList())
-                prewarmer.update(emptyList())
+                exposureCache.retainWindows(xlWindows)
+                prewarmer.update(xlWindows)
                 return@collect
             }
 
@@ -2293,8 +2357,9 @@ fun ModernHomeContent(
             }
             // No permanent "completed" signature: success is not proof that
             // Coil still holds the decoded bitmap after later memory pressure.
-            exposureCache.retainWindows(windows)
-            prewarmer.update(windows)
+            val allWindows = xlWindows + windows
+            exposureCache.retainWindows(allWindows)
+            prewarmer.update(allWindows)
         }
     }
 
