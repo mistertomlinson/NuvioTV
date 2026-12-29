@@ -86,3 +86,46 @@ internal fun homePresentationActive(
     windowFocused: Boolean,
     lifecycleResumed: Boolean
 ): Boolean = windowFocused && lifecycleResumed
+
+
+/** Recovery is independent of the three scheduled checkpoints. */
+internal enum class StreamingOriginalsRecoveryAction {
+    NONE,
+    START_STREAMING_ORIGINALS,
+    APPLY_SEASONAL,
+    RETRY_SEASONAL
+}
+
+internal const val STREAMING_ORIGINALS_RECOVERY_INTERVAL_MS = 180_000L
+
+internal fun streamingOriginalsRecoveryAction(
+    homeVisible: Boolean,
+    refreshDue: Boolean,
+    streamingRunning: Boolean,
+    streamingReady: Boolean,
+    seasonalPending: Boolean,
+    seasonalRunning: Boolean,
+    seasonalReady: Boolean,
+    nowElapsedMs: Long,
+    lastAttemptElapsedMs: Long?
+): StreamingOriginalsRecoveryAction {
+    if (homeVisible || !refreshDue || streamingRunning ||
+        streamingReady || seasonalRunning) {
+        return StreamingOriginalsRecoveryAction.NONE
+    }
+    if (lastAttemptElapsedMs != null &&
+        nowElapsedMs - lastAttemptElapsedMs <
+            STREAMING_ORIGINALS_RECOVERY_INTERVAL_MS) {
+        return StreamingOriginalsRecoveryAction.NONE
+    }
+    return when {
+        seasonalReady && seasonalPending ->
+            StreamingOriginalsRecoveryAction.APPLY_SEASONAL
+        seasonalReady ->
+            StreamingOriginalsRecoveryAction.NONE
+        seasonalPending ->
+            StreamingOriginalsRecoveryAction.RETRY_SEASONAL
+        else ->
+            StreamingOriginalsRecoveryAction.START_STREAMING_ORIGINALS
+    }
+}

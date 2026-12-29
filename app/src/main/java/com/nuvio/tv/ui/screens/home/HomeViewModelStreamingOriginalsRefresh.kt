@@ -34,6 +34,7 @@ private const val STREAMING_ORIGINALS_LAST_SUCCESS_DATE =
     "last_success_local_date"
 private data class StreamingOriginalsRefreshState(
     var tickerJob: Job? = null,
+    var lastRecoveryAttemptElapsedMs: Long? = null,
     var stageJob: Job? = null,
     @Volatile var refreshGeneration: Long = 0,
     @Volatile var stageReady: Boolean = false,
@@ -91,6 +92,7 @@ private fun HomeViewModel.markStreamingOriginalsRefreshDue(
         // A new checkpoint supersedes a staged or still-running replacement
         // from an earlier checkpoint (e.g. 11:45 still running at 12:45).
         state.refreshGeneration++
+        state.lastRecoveryAttemptElapsedMs = null
         state.stageJob?.cancel()
         state.stageJob = null
         if (state.stageReady) {
@@ -187,8 +189,55 @@ internal fun HomeViewModel.ensureStreamingOriginalsRefreshTicker() {
             while (true) {
                 delay(STREAMING_ORIGINALS_REFRESH_CHECK_MS)
                 evaluateStreamingOriginalsRefreshBoundary()
+                if (!homePresentationVisible) {
+                    recoverPendingStreamingOriginalsOffscreen()
+                }
             }
         }
+}
+
+private suspend fun HomeViewModel.recoverPendingStreamingOriginalsOffscreen() {
+    if (homePresentationVisible || !isStreamingOriginalsRefreshDue()) return
+
+    val state = streamingOriginalsRefreshState()
+    val now = android.os.SystemClock.elapsedRealtime()
+    val action = streamingOriginalsRecoveryAction(
+        homeVisible = homePresentationVisible,
+        refreshDue = isStreamingOriginalsRefreshDue(),
+        streamingRunning = state.stageJob?.isActive == true,
+        streamingReady = state.stageReady,
+        seasonalPending = pendingSeasonalSpotlightAddons != null,
+        seasonalRunning = seasonalSpotlightStageJob?.isActive == true,
+        seasonalReady = seasonalSpotlightStageReadyState.value,
+        nowElapsedMs = now,
+        lastAttemptElapsedMs = state.lastRecoveryAttemptElapsedMs
+    )
+    if (action == StreamingOriginalsRecoveryAction.NONE) return
+    if (homePresentationVisible) return
+
+    state.lastRecoveryAttemptElapsedMs = now
+    Log.d(HomeViewModel.TAG, "Streaming Originals offscreen recovery: $action")
+    try {
+        when (action) {
+            StreamingOriginalsRecoveryAction.APPLY_SEASONAL -> {
+                applyStagedSeasonalSpotlightIfReady()
+                if (!homePresentationVisible &&
+                    isStreamingOriginalsRefreshDue()) {
+                    startPendingStreamingOriginalsStageIfNeeded()
+                }
+            }
+            StreamingOriginalsRecoveryAction.RETRY_SEASONAL ->
+                startPendingSeasonalSpotlightStageIfNeeded()
+            StreamingOriginalsRecoveryAction.START_STREAMING_ORIGINALS ->
+                startPendingStreamingOriginalsStageIfNeeded()
+            StreamingOriginalsRecoveryAction.NONE -> Unit
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(HomeViewModel.TAG,
+            "Streaming Originals offscreen recovery failed: ${e.javaClass.simpleName}")
+    }
 }
 
 internal fun HomeViewModel.streamingOriginalsStageBusyOrReady(): Boolean {

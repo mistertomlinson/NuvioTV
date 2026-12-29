@@ -60,7 +60,7 @@ private fun HomeViewModel.ensureSeasonalSpotlightContentRefreshTicker() {
         }
 }
 
-private fun HomeViewModel.startPendingSeasonalSpotlightStageIfNeeded() {
+internal fun HomeViewModel.startPendingSeasonalSpotlightStageIfNeeded() {
     /*
      * SO uses the same frozen Home-return gate. Never prepare two independent
      * replacements against one live Home snapshot at the same time.
